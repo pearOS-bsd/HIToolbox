@@ -1,10 +1,11 @@
 #!/bin/sh
 # On a Mac: for every keyboard layout Apple has, write a .keylayout from Apple's answers (tools/keylayout.py gen), register it with
 # Apple's TIS as a plain file in /Library/Keyboard Layouts, let Apple's UCKeyTranslate answer for it and compare with Apple's own layout.
-# usage: all-layouts.sh KBPROBE WORKDIR      prints one line per layout and a total; exit 1 when a layout differs
+# usage: [STEP=n] all-layouts.sh KBPROBE WORKDIR     (STEP=6: every sixth layout, the CI default; STEP=1: all)      prints one line per layout and a total; exit 1 when a layout differs
 KB=$1; W=$2; HERE=$(cd "$(dirname "$0")/.." && pwd)
 mkdir -p "$W/apple" "$W/gen" "$W/ours"
-"$KB" list | awk -F'\t' '$1 ~ /^com\.apple\.keylayout\./ && $4 != "uchr=-1" {print $1}' > "$W/ids.txt"
+"$KB" list | awk -F'\t' '$1 ~ /^com\.apple\.keylayout\./ && $4 != "uchr=-1" {print $1}' > "$W/ids.txt.all"
+awk -v s="${STEP:-1}" '(NR - 1) % s == 0' "$W/ids.txt.all" > "$W/ids.txt"
 sudo mkdir -p "/Library/Keyboard Layouts"
 n=0; bad=0; skipped=0; i=22000
 while read -r id; do

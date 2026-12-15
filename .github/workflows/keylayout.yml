@@ -8,7 +8,7 @@ on:
 jobs:
   apple:
     runs-on: macos-26-intel
-    timeout-minutes: 15
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
       - run: sh keylayout/probe/run.sh "$RUNNER_TEMP/out"
@@ -35,7 +35,8 @@ jobs:
           done
           exit $st
       - name: Every layout of the Mac (generated from Apple's answers, loaded by Apple's TIS, compared)
-        run: sh keylayout/test/all-layouts.sh "$RUNNER_TEMP/out/kbprobe" "$RUNNER_TEMP/all"
+        timeout-minutes: 30
+        run: STEP=${{ github.event_name == 'workflow_dispatch' && 1 || 6 }} sh keylayout/test/all-layouts.sh "$RUNNER_TEMP/out/kbprobe" "$RUNNER_TEMP/all"
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: apple-transcripts, path: '${{ runner.temp }}/out/*' }

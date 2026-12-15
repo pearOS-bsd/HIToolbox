@@ -23,10 +23,12 @@ def esc(s):
     return ''.join('&#x%04X;' % ord(c) if ord(c) < 0x20 or ord(c) in (0x7F, 0x22, 0x26, 0x27, 0x3C, 0x3E) else c for c in s)
 
 def u2s(txt):
-    return ''.join(chr(int(x[2:], 16)) for x in txt.split())
+    """UTF-16 code units (as UCKeyTranslate gives them) to a string"""
+    return b''.join(int(x[2:], 16).to_bytes(2, 'little') for x in txt.split()).decode('utf-16-le')
 
 def s2u(s):
-    return ' '.join('U+%04X' % ord(c) for c in s)
+    b = s.encode('utf-16-le')
+    return ' '.join('U+%04X' % int.from_bytes(b[i:i + 2], 'little') for i in range(0, len(b), 2))
 
 # ---------------- transcript <-> table ----------------
 def parse_transcript(path):
