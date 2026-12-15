@@ -53,10 +53,33 @@ def parse_transcript(path):
             t[(st, mod, key)] = ('error', rest)
     return t
 
+def merge_equal_states(t):
+    """states that answer alike to every key (and lead to states that do) are one state: Apple's TIS compiles a .keylayout into
+    a uchr that may hold several copies of a state (chained dead keys), which is no difference in behaviour"""
+    states = {k[0] for k in t} | {v[1] for v in t.values() if v[0] == 'dead'}
+    cls = {s: 0 if s == 0 else 1 for s in states}
+    rows = {}
+    for (st, mod, key), v in t.items(): rows.setdefault(st, []).append(((mod, key), v))
+    while True:
+        sig = {}
+        for s in states:
+            sig[s] = (cls[s], tuple(sorted((mk, ('dead', cls[v[1]]) if v[0] == 'dead' else v[:2]) for mk, v in rows.get(s, []))))
+        ids = {}
+        new = {s: ids.setdefault(sig[s], len(ids)) for s in sorted(states)}
+        if len(set(new.values())) == len(set(cls.values())): break
+        cls = new
+    rep = {}
+    for s in sorted(states): rep.setdefault(cls[s], s)
+    out = {}
+    for (st, mod, key), v in t.items():
+        out[(rep[cls[st]], mod, key)] = ('dead', rep[cls[v[1]]]) if v[0] == 'dead' else v
+    return out
+
 def canon(t):
     """rename the dead states in the order a walk from state 0 meets them (entries by modifier, key; first come first served),
     so that two numberings of the same machine give the same names. Error answers (Apple: -50 for a key without a mapping) are no answer."""
     t = {k: v for k, v in t.items() if v[0] != 'error'}
+    t = merge_equal_states(t)
     ren = {0: 0}
     todo = [0]
     while todo:
