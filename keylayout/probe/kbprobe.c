@@ -1,5 +1,6 @@
 /* kbprobe: what Apple's TIS / UCKeyTranslate answer for a keyboard layout.
  *   kbprobe list                      every keyboard layout input source (id, name, uchr size)
+ *   kbprobe register FILE             TISRegisterInputSource of a .keylayout file (then dump / list see it in the same process only after this call)
  *   kbprobe dump ID [KBDTYPE]         transcript of ID: one line per (state, modifiers, key) that produces text or a dead key
  * The transcript is the evidence our .keylayout files are compared with (tools/kl_eval.py).  Build on a Mac:
  *   clang -O1 -Wall kbprobe.c -framework Carbon -framework CoreFoundation -o kbprobe */
@@ -76,8 +77,19 @@ static int do_dump(const char *id, int kbd)
 	return 0;
 }
 
+/* register a .keylayout file (or bundle) the way an installer does, so that the dump of it can be taken */
+static int do_register(const char *path)
+{
+	CFStringRef p = CFStringCreateWithCString(NULL, path, kCFStringEncodingUTF8);
+	CFURLRef u = CFURLCreateWithFileSystemPath(NULL, p, kCFURLPOSIXPathStyle, false);
+	OSStatus e = TISRegisterInputSource(u);
+	printf("TISRegisterInputSource %s -> %d\n", path, (int)e);
+	return e ? 1 : 0;
+}
+
 int main(int argc, char **argv)
 {
+	if (argc >= 3 && !strcmp(argv[1], "register")) return do_register(argv[2]);
 	if (argc >= 2 && !strcmp(argv[1], "list")) return do_list();
 	if (argc >= 3 && !strcmp(argv[1], "dump")) return do_dump(argv[2], argc > 3 ? atoi(argv[3]) : 40);
 	fprintf(stderr, "usage: kbprobe list | dump ID [KBDTYPE]\n");
