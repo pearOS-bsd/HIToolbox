@@ -15,6 +15,8 @@ while read -r id; do
 	python3 "$HERE/tools/keylayout.py" gen "$W/apple/$safe.txt" "$name" -$i > "$W/gen/$safe.keylayout" || { echo "gen failed: $name"; bad=$((bad+1)); continue; }
 	sudo cp "$W/gen/$safe.keylayout" "/Library/Keyboard Layouts/pear-$safe.keylayout"
 	"$KB" register "/Library/Keyboard Layouts/pear-$safe.keylayout" > /dev/null 2>&1
+	# a file that makes TIS crash in every process is taken out again and reported
+	"$KB" list > /dev/null 2>&1 || { echo "TIS crashes with $name (generated $W/gen/$safe.keylayout)"; sudo rm -f "/Library/Keyboard Layouts/pear-$safe.keylayout"; cp "$W/gen/$safe.keylayout" "$W/crash-$safe.keylayout"; bad=$((bad+1)); rm -f "$W/gen/$safe.keylayout"; }
 done < "$W/ids.txt"
 "$KB" list > "$W/after.txt" 2>/dev/null
 for f in "$W"/gen/*.keylayout; do
