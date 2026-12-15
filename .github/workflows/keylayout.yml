@@ -12,6 +12,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: sh keylayout/probe/run.sh "$RUNNER_TEMP/out"
+      - name: How Apple's own layout bundle is laid out (evidence for our bundle)
+        run: |
+          B="/System/Library/Keyboard Layouts/AppleKeyboardLayouts.bundle"
+          ls -la "$B" "$B/Contents" "$B/Contents/Resources" | head -60
+          plutil -p "$B/Contents/Info.plist" | grep -E 'CFBundle(Identifier|Name|Package)|KLInfo_(ABC|US|Romanian)\"|KLInfo_ABC|TISInputSourceID|TISIntendedLanguage' | head -20
+          plutil -p "$B/Contents/Info.plist" | sed -n 1,50p
       - name: Ours in Apple's TIS (a bundle in /Library/Keyboard Layouts, UCKeyTranslate on it)
         run: |
           OUT="$RUNNER_TEMP/out"
@@ -28,7 +34,7 @@ jobs:
           "$OUT/kbprobe" list > "$OUT/after-bare.txt"; diff "$OUT/after-register.txt" "$OUT/after-bare.txt" || true
           st=0
           for n in ABC US Romanian German; do
-            "$OUT/kbprobe" dump org.pearos.test.keylayout.$n 40 > "$OUT/ours-$n-40.txt" 2> "$OUT/ours-$n.err" || { cat "$OUT/ours-$n.err"; st=1; continue; }
+            "$OUT/kbprobe" dump org.unknown.keylayout.$n 40 > "$OUT/ours-$n-40.txt" 2> "$OUT/ours-$n.err" || { cat "$OUT/ours-$n.err"; st=1; continue; }
             printf '%s ours vs Apple (this run): ' $n; python3 keylayout/tools/keylayout.py diff "$OUT/apple-$n-40.txt" "$OUT/ours-$n-40.txt" || st=1
           done
           exit $st
