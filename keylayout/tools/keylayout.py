@@ -20,7 +20,7 @@ CAPS = {1: 'command', 2: 'anyShift', 4: 'caps', 8: 'anyOption', 16: 'anyControl'
 PUA = 0xE000   # control characters cannot be parsed in XML 1.0 (expat): mapped into the private use area and back
 
 def esc(s):
-    return ''.join('&#x%04X;' % ord(c) if ord(c) < 0x20 or ord(c) in (0x7F, 0x22, 0x26, 0x27, 0x3C, 0x3E) else c for c in s)
+    return ''.join('&#x%04X;' % ord(c) if ord(c) < 0x20 or ord(c) in (0x7F, 0x22, 0x26, 0x27, 0x3C, 0x3E) or ord(c) > 0xFFFF else c for c in s)
 
 def u2s(txt):
     """UTF-16 code units (as UCKeyTranslate gives them) to a string"""
@@ -91,10 +91,17 @@ def gen(tpath, name, ident):
     t = canon(parse_transcript(tpath))
     mods = sorted({m for (s, m, k) in t if s == 0} | set(range(32)))
     states = sorted({s for (s, m, k) in t})
-    # terminator of a state = what the state answers to the space bar (key 49) without modifier
+    # terminator of a state = what the state answers to a key that has no answer in state none (the key then gives the terminator alone);
+    # UnicodeHexInput answers nothing there although its space bar answers a space, so the space bar is no witness
     term = {}
+    unmapped = [k for k in range(128) if (0, 0, k) not in t]
     for s in states:
-        if s:
+        if not s: continue
+        v = None
+        for k in unmapped:
+            v = t.get((s, 0, k)); break
+        if unmapped: term[s] = v[1] if v and v[0] == 'text' else ''
+        else:
             v = t.get((s, 0, 49))
             if v and v[0] == 'text': term[s] = v[1]
     def s0(mod, key):
@@ -108,10 +115,7 @@ def gen(tpath, name, ident):
         for s in states:
             if not s: continue
             v = t.get((s, mod, key))
-            if v is None:
-                # Apple answers nothing here although the state has a terminator (UnicodeHexInput): say so, else TIS gives the terminator
-                if term.get(s): r[s] = ('text', '')
-                continue
+            if v is None: continue
             s0v = s0(mod, key)
             plain = term.get(s, '') + (s0v[1] if s0v and s0v[0] == 'text' else '')
             if s0v and s0v[0] == 'dead': plain = None
@@ -147,7 +151,7 @@ def gen(tpath, name, ident):
                 whens.append((str(s), ('next', fv[1]) if fv[0] == 'dead' else ('output', fv[1])))
             keys.append('\t\t\t<key code="%d" action="%s"/>' % (key, action_id(tuple(whens))))
         maps.append((ms, keys))
-    maxout = max([len(v[1]) for v in t.values() if v[0] == 'text'] + [1])
+    maxout = max([len(v[1].encode('utf-16-le')) // 2 for v in t.values() if v[0] == 'text'] + [1])
     o = ['<?xml version="1.1" encoding="UTF-8"?>',
          '<!DOCTYPE keyboard SYSTEM "file://localhost/System/Library/DTDs/KeyboardLayout.dtd">',
          '<!-- %s: written by tools/keylayout.py from the answers of the Mac\'s layout of that name (UCKeyTranslate, probe/kbprobe.c) -->' % name,
@@ -171,9 +175,9 @@ def gen(tpath, name, ident):
                 o.append('\t\t\t<when state="%s" %s="%s"/>' % (st, kind, esc(val) if kind == 'output' else val))
             o.append('\t\t</action>')
         o.append('\t</actions>')
-        if term:
+        if any(term.values()):
             o.append('\t<terminators>')
-            for s, tx in sorted(term.items()):
+            for s, tx in sorted((s, tx) for s, tx in term.items() if tx):
                 o.append('\t\t<when state="%d" output="%s"/>' % (s, esc(tx)))
             o.append('\t</terminators>')
     o.append('</keyboard>')
