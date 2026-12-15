@@ -1,0 +1,17 @@
+name: keyboard layouts
+# Apple's transcripts of the layouts (UCKeyTranslate on a Mac runner) and the check of our .keylayout files against them
+on:
+  push:
+    branches: [feature/desktop-services]
+    paths: ['keylayout/**', '.github/workflows/keylayout.yml']
+  workflow_dispatch:
+jobs:
+  apple:
+    runs-on: macos-26-intel
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - run: sh keylayout/probe/run.sh "$RUNNER_TEMP/out"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: apple-transcripts, path: '${{ runner.temp }}/out/*' }
