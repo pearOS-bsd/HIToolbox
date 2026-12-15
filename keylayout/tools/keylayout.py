@@ -54,17 +54,20 @@ def parse_transcript(path):
     return t
 
 def canon(t):
-    """rename the dead states by first appearance (state S0 first, mod and key ascending)"""
+    """rename the dead states in the order a walk from state 0 meets them (entries by modifier, key; first come first served),
+    so that two numberings of the same machine give the same names. Error answers (Apple: -50 for a key without a mapping) are no answer."""
+    t = {k: v for k, v in t.items() if v[0] != 'error'}
     ren = {0: 0}
-    for (st, mod, key) in sorted(t, key=lambda k: (k[0] != 0, k[0] if k[0] else 0, k[1], k[2])):
-        pass
-    order = [k for k in sorted(t) if k[0] == 0 and t[k][0] == 'dead']
-    order.sort(key=lambda k: (k[1], k[2]))
-    for k in order:
-        d = t[k][1]
-        if d not in ren: ren[d] = len(ren)
-    for k in sorted(t):                       # states reached only from other dead states
-        if t[k][0] == 'dead' and t[k][1] not in ren: ren[t[k][1]] = len(ren)
+    todo = [0]
+    while todo:
+        st = todo.pop(0)
+        for k in sorted((k for k in t if k[0] == st), key=lambda k: (k[1], k[2])):
+            v = t[k]
+            if v[0] == 'dead' and v[1] not in ren:
+                ren[v[1]] = len(ren); todo.append(v[1])
+    for k in sorted(t):                       # states no walk from 0 reaches: by Apple's own number
+        for n in (k[0], t[k][1] if t[k][0] == 'dead' else None):
+            if n is not None and n not in ren: ren[n] = len(ren)
     out = {}
     for (st, mod, key), v in t.items():
         v2 = ('dead', ren.get(v[1], v[1])) if v[0] == 'dead' else v
@@ -105,7 +108,10 @@ def gen(tpath, name, ident):
         for s in states:
             if not s: continue
             v = t.get((s, mod, key))
-            if v is None: continue
+            if v is None:
+                # Apple answers nothing here although the state has a terminator (UnicodeHexInput): say so, else TIS gives the terminator
+                if term.get(s): r[s] = ('text', '')
+                continue
             s0v = s0(mod, key)
             plain = term.get(s, '') + (s0v[1] if s0v and s0v[0] == 'text' else '')
             if s0v and s0v[0] == 'dead': plain = None
@@ -165,10 +171,11 @@ def gen(tpath, name, ident):
                 o.append('\t\t\t<when state="%s" %s="%s"/>' % (st, kind, esc(val) if kind == 'output' else val))
             o.append('\t\t</action>')
         o.append('\t</actions>')
-        o.append('\t<terminators>')
-        for s, tx in sorted(term.items()):
-            o.append('\t\t<when state="%d" output="%s"/>' % (s, esc(tx)))
-        o.append('\t</terminators>')
+        if term:
+            o.append('\t<terminators>')
+            for s, tx in sorted(term.items()):
+                o.append('\t\t<when state="%d" output="%s"/>' % (s, esc(tx)))
+            o.append('\t</terminators>')
     o.append('</keyboard>')
     return '\n'.join(o) + '\n'
 

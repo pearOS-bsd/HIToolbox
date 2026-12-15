@@ -5,6 +5,8 @@ on:
     branches: [feature/desktop-services]
     paths: ['keylayout/**', '.github/workflows/keylayout.yml']
   workflow_dispatch:
+    inputs:
+      only: { description: 'layout names to check (blank separated), empty = all', required: false, default: '' }
 jobs:
   apple:
     runs-on: macos-26-intel
@@ -36,13 +38,19 @@ jobs:
           exit $st
       - name: Every layout of the Mac (generated from Apple's answers, loaded by Apple's TIS, compared)
         timeout-minutes: 30
-        run: STEP=${{ github.event_name == 'workflow_dispatch' && 1 || 6 }} sh keylayout/test/all-layouts.sh "$RUNNER_TEMP/out/kbprobe" "$RUNNER_TEMP/all"
+        run: ONLY='${{ github.event.inputs.only }}' STEP=${{ github.event_name == 'workflow_dispatch' && 1 || 6 }} sh keylayout/test/all-layouts.sh "$RUNNER_TEMP/out/kbprobe" "$RUNNER_TEMP/all"
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: apple-transcripts, path: '${{ runner.temp }}/out/*' }
       - uses: actions/upload-artifact@v4
         if: always()
-        with: { name: all-layouts, path: '${{ runner.temp }}/all/crash-*' }
+        with:
+          name: all-layouts
+          path: |
+            ${{ runner.temp }}/all/crash-*
+            ${{ runner.temp }}/all/apple
+            ${{ runner.temp }}/all/gen
+            ${{ runner.temp }}/all/ours
   offline:
     runs-on: ubuntu-latest
     steps:
