@@ -20,6 +20,12 @@ jobs:
           sudo cp -R "$OUT/PearTest.bundle" "/Library/Keyboard Layouts/"
           "$OUT/kbprobe" register "/Library/Keyboard Layouts/PearTest.bundle" || true
           "$OUT/kbprobe" list > "$OUT/after-register.txt"; diff "$OUT/layouts.txt" "$OUT/after-register.txt" | tee "$OUT/ours-layouts.txt"
+          # the same files as plain .keylayout files (the id then is org.unknown.keylayout.<name>)
+          for n in ABC US Romanian German; do
+            sudo cp keylayout/layouts/$n.keylayout "/Library/Keyboard Layouts/Bare$n.keylayout"
+            "$OUT/kbprobe" register "/Library/Keyboard Layouts/Bare$n.keylayout" || true
+          done
+          "$OUT/kbprobe" list > "$OUT/after-bare.txt"; diff "$OUT/after-register.txt" "$OUT/after-bare.txt" || true
           st=0
           for n in ABC US Romanian German; do
             "$OUT/kbprobe" dump org.pearos.test.keylayout.$n 40 > "$OUT/ours-$n-40.txt" 2> "$OUT/ours-$n.err" || { cat "$OUT/ours-$n.err"; st=1; continue; }
