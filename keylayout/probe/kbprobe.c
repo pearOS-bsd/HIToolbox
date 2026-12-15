@@ -54,18 +54,22 @@ static int do_dump(const char *id, int kbd)
 	UInt32 seen[64]; int nseen = 0; seen[nseen++] = 0;
 	for (int si = 0; si < nseen; si++) {
 		UInt32 st = seen[si];
-		/* modifier states of the Carbon modifier byte: shift 2, caps 4, option 8, control 16 (command 1 is skipped: it does not change characters here) */
+		/* modifier states of the Carbon modifier byte: shift 2, caps 4, option 8, control 16, command 1 */
 		for (int mod = 0; mod < 32; mod++) {
 			if (si > 0 && (mod & ~2)) continue;   /* the follow-up of a dead key: plain and shift only */
 			for (int key = 0; key < 128; key++) {
 				UInt32 ds = st; UniChar out[8]; UniCharCount n = 0;
 				OSStatus e = UCKeyTranslate(kl, key, kUCKeyActionDown, mod, kbd, 0, &ds, 8, &n, out);
 				if (e) { printf("S%u M%02d K%03d error %d\n", (unsigned)st, mod, key, (int)e); continue; }
-				if (ds != 0 && ds != st) {
+				if (n == 0 && ds != 0 && ds != st) {
 					int k; for (k = 0; k < nseen; k++) if (seen[k] == ds) break;
 					if (k == nseen && nseen < 64) seen[nseen++] = ds;
 					printf("S%u M%02d K%03d dead %u\n", (unsigned)st, mod, key, (unsigned)ds);
-				} else if (n) { printf("S%u M%02d K%03d text ", (unsigned)st, mod, key); esc(out, n); printf("\n"); }
+				} else if (n) {
+					printf("S%u M%02d K%03d text ", (unsigned)st, mod, key); esc(out, n);
+					if (ds) printf(" ds=%u", (unsigned)ds);   /* Apple leaves a non-zero state after some completed combinations: recorded as measured */
+					printf("\n");
+				}
 			}
 		}
 	}
