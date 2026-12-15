@@ -22,7 +22,7 @@ for f in "$W"/gen/*.keylayout; do
 	name=$(sed -n 's/.*<keyboard [^>]*name="\([^"]*\)".*/\1/p' "$f" | head -1)
 	n=$((n+1))
 	"$KB" dump "org.unknown.keylayout.$name" 40 > "$W/ours/$safe.txt" 2>/dev/null || { echo "$name: not loaded by TIS"; bad=$((bad+1)); continue; }
-	r=$(python3 "$HERE/tools/keylayout.py" diff "$W/apple/$safe.txt" "$W/ours/$safe.txt") || { echo "$name: $(echo "$r" | tail -1)"; bad=$((bad+1)); continue; }
+	r=$(python3 "$HERE/tools/keylayout.py" diff "$W/apple/$safe.txt" "$W/ours/$safe.txt") || { echo "$name: $(echo "$r" | tail -1)"; echo "$r" | head -6 | sed 's/^/    /'; bad=$((bad+1)); continue; }
 done
 echo "layouts: $n generated, $bad differ or failed, $skipped without uchr"
 [ $bad -eq 0 ]
