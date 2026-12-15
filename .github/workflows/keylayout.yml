@@ -12,6 +12,13 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: sh keylayout/probe/run.sh "$RUNNER_TEMP/out"
+      - name: Does Apple's TIS take a .keylayout dropped into /Library/Keyboard Layouts?
+        run: |
+          sudo mkdir -p "/Library/Keyboard Layouts"
+          sudo cp keylayout/test/mini.keylayout "/Library/Keyboard Layouts/"
+          ls -la "/Library/Keyboard Layouts"
+          "$RUNNER_TEMP/out/kbprobe" list | grep -i pear || echo "not listed"
+          (sleep 2; "$RUNNER_TEMP/out/kbprobe" list | grep -i pear || echo "not listed after 2 s") 
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: apple-transcripts, path: '${{ runner.temp }}/out/*' }
