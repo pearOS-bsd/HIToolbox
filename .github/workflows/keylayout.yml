@@ -1,0 +1,58 @@
+name: keyboard layouts
+# Apple's transcripts of the layouts (UCKeyTranslate on a Mac runner) and the check of our .keylayout files against them
+on:
+  push:
+    branches: [feature/desktop-services]
+    paths: ['keylayout/**', '.github/workflows/keylayout.yml']
+  workflow_dispatch:
+    inputs:
+      only: { description: 'layout names to check (blank separated), empty = all', required: false, default: '' }
+jobs:
+  apple:
+    runs-on: macos-26-intel
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - run: sh keylayout/probe/run.sh "$RUNNER_TEMP/out"
+      - name: How Apple's own layout bundle is laid out (evidence for our bundle)
+        run: |
+          B="/System/Library/Keyboard Layouts/AppleKeyboardLayouts.bundle"
+          ls -la "$B" "$B/Contents" "$B/Contents/Resources" | head -60
+          plutil -p "$B/Contents/Info.plist" | grep -E 'CFBundle(Identifier|Name|Package)|KLInfo_(ABC|US|Romanian)\"|KLInfo_ABC|TISInputSourceID|TISIntendedLanguage' | head -20
+          plutil -p "$B/Contents/Info.plist" | sed -n 1,50p
+      - name: Ours in Apple's TIS (plain .keylayout files in /Library/Keyboard Layouts, UCKeyTranslate on them)
+        run: |
+          OUT="$RUNNER_TEMP/out"
+          sudo mkdir -p "/Library/Keyboard Layouts"
+          for n in ABC US Romanian German; do
+            sudo cp keylayout/layouts/$n.keylayout "/Library/Keyboard Layouts/pear-$n.keylayout"
+            "$OUT/kbprobe" register "/Library/Keyboard Layouts/pear-$n.keylayout"
+          done
+          st=0
+          for n in ABC US Romanian German; do
+            "$OUT/kbprobe" dump org.unknown.keylayout.$n 40 > "$OUT/ours-$n-40.txt" || { st=1; continue; }
+            printf '%s: ours (our file in Apple TIS) vs Apple: ' $n; python3 keylayout/tools/keylayout.py diff "$OUT/apple-$n-40.txt" "$OUT/ours-$n-40.txt" || st=1
+            printf '%s: the same, with the state left after a combination: ' $n; python3 keylayout/tools/keylayout.py diff "$OUT/apple-$n-40.txt" "$OUT/ours-$n-40.txt" --strict | tail -1
+            printf '%s: committed Apple transcript vs this run: ' $n; python3 keylayout/tools/keylayout.py diff keylayout/test/apple/$n.txt "$OUT/apple-$n-40.txt" || st=1
+          done
+          exit $st
+      - name: Every layout of the Mac (generated from Apple's answers, loaded by Apple's TIS, compared)
+        timeout-minutes: 30
+        run: ONLY='${{ github.event.inputs.only }}' STEP=${{ github.event_name == 'workflow_dispatch' && 1 || 6 }} sh keylayout/test/all-layouts.sh "$RUNNER_TEMP/out/kbprobe" "$RUNNER_TEMP/all"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: apple-transcripts, path: '${{ runner.temp }}/out/*' }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: all-layouts
+          path: |
+            ${{ runner.temp }}/all/crash-*
+            ${{ runner.temp }}/all/apple
+            ${{ runner.temp }}/all/gen
+            ${{ runner.temp }}/all/ours
+  offline:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: sh keylayout/test/run-offline.sh
