@@ -1,9 +1,12 @@
 #!/usr/bin/env python3
 """keylayout.py: Apple's .keylayout format against Apple's own answers (SPDX-License-Identifier: BSD-2-Clause)
 
-  keylayout.py gen   TRANSCRIPT NAME ID > NAME.keylayout   write a .keylayout that answers like the transcript
+  keylayout.py gen   TRANSCRIPT NAME ID [--pear] > NAME.keylayout   write a .keylayout that answers like the transcript
   keylayout.py eval  FILE.keylayout                        print the transcript of a .keylayout (same format as kbprobe dump)
-  keylayout.py diff  A B                                   compare two transcripts (either may be a .keylayout); exit 1 when they differ
+  keylayout.py diff  A B [--pear]                          compare two transcripts (either may be a .keylayout); exit 1 when they differ
+
+--pear: the one intentional difference of pearOS's own layouts.  Where the Mac's layout (the transcript of gen, A of diff) types U+F8FF, Apple's private code point
+for its logo (Option-Shift-K on US), ours types U+E9EA, the pear of the Bucharest fonts.  U+F8FF stays a normal character that our fonts draw (as a plain apple).
 
 A transcript is the output of `kbprobe dump` (probe/kbprobe.c) run on a Mac: UCKeyTranslate for every Carbon modifier state (shift 2,
 caps 4, option 8, control 16, command 1) and key code 0..127, from the state "none" (S0) and from every dead key state (S1.., plain and
@@ -17,6 +20,13 @@ import re, sys, xml.etree.ElementTree as ET
 from collections import OrderedDict
 
 CAPS = {1: 'command', 2: 'anyShift', 4: 'caps', 8: 'anyOption', 16: 'anyControl'}
+APPLE, PEAR = '\uf8ff', '\ue9ea'
+
+def pear(t):
+    """Apple's answers with the pear in the place of U+F8FF -> (table, number of answers changed)"""
+    out = {k: ('text', v[1].replace(APPLE, PEAR), v[2]) if v[0] == 'text' and APPLE in v[1] else v for k, v in t.items()}
+    return out, sum(1 for k in t if out[k] != t[k])
+
 PUA = 0xE000   # control characters cannot be parsed in XML 1.0 (expat): mapped into the private use area and back
 
 def esc(s):
@@ -110,8 +120,9 @@ def dump(t):
     return '\n'.join(lines) + '\n'
 
 # ---------------- transcript -> .keylayout ----------------
-def gen(tpath, name, ident):
+def gen(tpath, name, ident, with_pear=False):
     t = canon(parse_transcript(tpath))
+    if with_pear: t = pear(t)[0]
     mods = sorted({m for (s, m, k) in t if s == 0} | set(range(32)))
     states = sorted({s for (s, m, k) in t})
     # terminator of a state = what the state answers to a key that has no answer in state none (the key then gives the terminator alone);
@@ -291,8 +302,11 @@ def eval_keylayout(path):
 def load(p):
     return eval_keylayout(p) if p.endswith('.keylayout') else parse_transcript(p)
 
-def diff(a, b, strict=False):
+def diff(a, b, strict=False, with_pear=False):
     A, B = canon(load(a)), canon(load(b))
+    if with_pear:
+        A, changed = pear(A)
+        print('intentional difference: %d answers are U+E9EA (pear) where the Mac gives U+F8FF' % changed)
     if not strict:
         A = {k: (v[:2] if v[0] == 'text' else v) for k, v in A.items()}
         B = {k: (v[:2] if v[0] == 'text' else v) for k, v in B.items()}
@@ -306,7 +320,9 @@ def diff(a, b, strict=False):
 
 if __name__ == '__main__':
     a = sys.argv[1:]
-    if len(a) == 4 and a[0] == 'gen': sys.stdout.write(gen(a[1], a[2], int(a[3])))
+    with_pear = '--pear' in a
+    a = [x for x in a if x != '--pear']
+    if len(a) == 4 and a[0] == 'gen': sys.stdout.write(gen(a[1], a[2], int(a[3]), with_pear))
     elif len(a) == 2 and a[0] == 'eval': sys.stdout.write(dump(canon(eval_keylayout(a[1]))))
-    elif len(a) >= 3 and a[0] == 'diff': sys.exit(diff(a[1], a[2], '--strict' in a))
+    elif len(a) >= 3 and a[0] == 'diff': sys.exit(diff(a[1], a[2], '--strict' in a, with_pear))
     else: sys.exit(__doc__)

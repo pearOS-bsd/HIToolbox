@@ -2,7 +2,7 @@ name: keyboard layouts
 # Apple's transcripts of the layouts (UCKeyTranslate on a Mac runner) and the check of our .keylayout files against them
 on:
   push:
-    branches: [feature/desktop-services]
+    branches: [main, 'feat/**', feature/desktop-services]
     paths: ['keylayout/**', '.github/workflows/keylayout.yml']
   workflow_dispatch:
     inputs:
@@ -31,11 +31,13 @@ jobs:
           st=0
           for n in ABC US Romanian German; do
             "$OUT/kbprobe" dump org.unknown.keylayout.$n 40 > "$OUT/ours-$n-40.txt" || { st=1; continue; }
-            printf '%s: ours (our file in Apple TIS) vs Apple: ' $n; python3 keylayout/tools/keylayout.py diff "$OUT/apple-$n-40.txt" "$OUT/ours-$n-40.txt" || st=1
-            printf '%s: the same, with the state left after a combination: ' $n; python3 keylayout/tools/keylayout.py diff "$OUT/apple-$n-40.txt" "$OUT/ours-$n-40.txt" --strict | tail -1
+            printf '%s: ours (our file in Apple TIS) vs Apple: ' $n; python3 keylayout/tools/keylayout.py diff "$OUT/apple-$n-40.txt" "$OUT/ours-$n-40.txt" --pear || st=1
+            printf '%s: the same, with the state left after a combination: ' $n; python3 keylayout/tools/keylayout.py diff "$OUT/apple-$n-40.txt" "$OUT/ours-$n-40.txt" --strict --pear | tail -1
             printf '%s: committed Apple transcript vs this run: ' $n; python3 keylayout/tools/keylayout.py diff keylayout/test/apple/$n.txt "$OUT/apple-$n-40.txt" || st=1
           done
           exit $st
+      - name: The code point of the pear is free (no layout of Apple types U+E9EA)
+        run: sh keylayout/test/pear-free.sh "$RUNNER_TEMP/out/kbprobe"
       - name: Every layout of the Mac (generated from Apple's answers, loaded by Apple's TIS, compared)
         timeout-minutes: 30
         run: ONLY='${{ github.event.inputs.only }}' STEP=${{ github.event_name == 'workflow_dispatch' && 1 || 6 }} sh keylayout/test/all-layouts.sh "$RUNNER_TEMP/out/kbprobe" "$RUNNER_TEMP/all"
