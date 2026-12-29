@@ -1,0 +1,6914 @@
+/*
+ This file is part of Darling.
+
+ Copyright (C) 2026 Lubos Dolezel
+
+ Darling is free software: you can redistribute it and/or modify
+ it under the terms of the GNU General Public License as published by
+ the Free Software Foundation, either version 3 of the License, or
+ (at your option) any later version.
+
+ Darling is distributed in the hope that it will be useful,
+ but WITHOUT ANY WARRANTY; without even the implied warranty of
+ MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ GNU General Public License for more details.
+
+ You should have received a copy of the GNU General Public License
+ along with Darling.  If not, see <http://www.gnu.org/licenses/>.
+*/
+
+// The Control Manager and HIView. The controls of a window are views in a hierarchy below the window's
+// root view; a view has a frame in its superview's coordinates (the y axis points down), keeps a value,
+// range, title and command ID, and has an event target of its own: the events of the Carbon Event Manager
+// (kEventControlDraw, kEventControlClick, kEventControlHit, ...) go to the handlers an application installed on it
+// and then to the standard handler of the control's class, installed first.
+//
+// The drawing of a window's views is done into the pixels of the window's content that the Window Manager keeps
+// (MacWindows.c), with HITheme for the standard appearance. Invalidating a view asks the Window Manager for an
+// update. The classic controls of a window that is not a compositing window (CreateRootControl()) are drawn when the
+// application or the standard window handler asks (DrawControls()) and when their state changes.
+
+#include <HIToolbox/HIView.h>
+#include <HIToolbox/ControlDefinitions.h>
+#include <HIToolbox/CarbonEvents.h>
+#include <HIToolbox/HITheme.h>
+#include <HIToolbox/Appearance.h>
+#include <HIToolbox/Menus.h>
+#include <CoreText/CoreText.h>
+#include <HIServices/Icons.h>
+#include <CarbonCore/MacErrors.h>
+#include <CarbonCore/Resources.h>
+#include <CarbonCore/MacRecordHeap.h>
+#include <CarbonCore/DateTimeUtils.h>
+#include <HIToolbox/Lists.h>
+#include "ControlsInternal.h"
+#include "HIThemeMonochrome.h"
+#include "HIToolboxInternal.h"
+#include "HIToolboxPrivate.h"
+#include "MenusInternal.h"
+#include <math.h>
+#include <stddef.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+#define kControlMagic 0x4354524c // 'CTRL'
+
+enum {
+	kClassRoot,
+	kClassUserPane,
+	kClassPushButton,
+	kClassCheckBox,
+	kClassRadioButton,
+	kClassBevelButton,
+	kClassSlider,
+	kClassScrollBar,
+	kClassStaticText,
+	kClassGroupBox,
+	kClassSeparator,
+	kClassPopupButton,
+	kClassProgressBar,
+	kClassDisclosureTriangle,
+	kClassEditText,
+	kClassPicture,
+	kClassIcon,
+	kClassDataBrowser,  // DataBrowser.c keeps its state and handles its events
+	kClassCustom,      // a control of a definition function of the classic environment ('CDEF', _HISetClassicControlDefinitions)
+	kClassTabs,
+	kClassLittleArrows,
+	kClassChasingArrows,
+	kClassPlacard,
+	kClassWindowHeader,
+	kClassClock,
+	kClassImageWell,
+	kClassRoundButton,
+	kClassListBox,
+};
+
+struct ControlProperty
+{
+	struct ControlProperty* next;
+	OSType creator;
+	OSType tag;
+	ByteCount size;
+	char data[];
+};
+
+struct TabEntry
+{
+	CFStringRef name;
+	SInt16 iconSuiteID;
+	bool enabled;
+};
+
+struct OpaqueControlRef
+{
+	// A ControlHandle is a pointer to a pointer to the ControlRecord (Macintosh Toolbox Essentials, Control Manager, "Control
+	// Records"): this field makes a control a handle. Every control of a classic 68k program has a
+	// record, which the program and a definition function read and write; it is NULL in other programs.
+	void* master;
+	// What Darling last wrote into that record: a field that differs from it was written by the program
+	struct ControlRecordClassic* masterShadow;
+	UInt32 magic;
+	int cls;
+	WindowRef window;
+	struct OpaqueControlRef* parent;
+	struct OpaqueControlRef* firstChild;   // the back of the children
+	struct OpaqueControlRef* lastChild;    // the front
+	struct OpaqueControlRef* prev;         // the sibling behind
+	struct OpaqueControlRef* next;         // the sibling in front
+
+	CGRect frame;          // in the bounds of the superview
+	CGPoint boundsOrigin;
+	CGFloat structureTop;   // root views: the height of what the window's frame has above the content (compositing windows)
+	bool visible;
+	bool enabled;
+	bool activated;
+	bool drawingEnabled;
+
+	SInt32 value, min, max, viewSize;
+	CFStringRef title;
+	ControlID id;
+	long refCon;
+#ifndef __LP64__
+	AuxCtlHandle auxRecord;  // made by GetAuxiliaryControlRecord, the first time a program asks
+#endif
+	UInt32 command;
+	ControlPartCode hilite;
+	ControlActionUPP action;
+	ControlSize size;
+	EventTargetRef target;
+	struct ControlProperty* properties;
+
+	// The data of the classes
+	bool live;              // scroll bars and sliders track live
+	UInt16 ticks;           // slider
+	bool horizontal;        // slider
+	bool autoToggle;        // check boxes, radio buttons and disclosure triangles
+	bool leftFacing;        // disclosure triangle: closed it points to the left
+	bool drawTitle;         // disclosure triangle: draws its title beside the triangle
+	bool showsArrows;       // scroll bars
+	bool primary;           // group box
+	bool indeterminate;     // progress bar
+	// bevel buttons
+	UInt16 bevelThickness, behavior, menuBehavior, menuPlacement;
+	SInt16 menuID;
+	MenuRef menu;
+	bool menuOwned;
+	SInt16 menuValue;
+	ControlButtonContentInfo content;
+	bool rounded;
+	UInt32 features;        // user panes
+	ControlFontStyleRec fontStyle;
+	bool hasFontStyle;
+	// edit text: the selection (the owner of the text keeps it when there is one) and whether the text is a password
+	SInt16 selStart, selEnd;
+	bool password;
+	// static and edit text: who keeps the text (HIControlTextOwner in ControlsInternal.h), or NULL for the control itself
+	const HIControlTextOwner* textOwner;
+	void* textOwnerRef;
+	SInt16 popupTitleWidth;
+	SInt16 popupTitleJust;  // 0 or -2 left, 1 centered, -1 right
+	// root views: the control that has the keyboard focus and the part of it that has it
+	struct OpaqueControlRef* focusControl;
+	ControlPartCode focusPart;
+	// root views: the window's default button (Return and Enter click it) and cancel button (Escape and Command-period)
+	struct OpaqueControlRef* defaultButton;
+	struct OpaqueControlRef* cancelButton;
+	// controls of a definition function of the classic environment
+	ControlDefProcPtr defProc;
+	bool objectClass;       // a user pane made as an object of a toolbox object class (CreateCustomControl)
+	SInt16 varCode;
+	// tabs: max is the number of tabs, value the selected one (from 1)
+	struct TabEntry* tabs;
+	SInt32 tabCount;
+	UInt16 tabDirection;
+	SInt32 increment;       // little arrows
+	// chasing arrows
+	bool animating;
+	UInt32 animationIndex, animationTick;
+	// clock
+	SInt64 clockTime;       // seconds since 1904, local time
+	UInt16 clockType;
+	UInt32 clockFlags;
+	bool listHeader;        // window header
+	SInt16 wellTransform;
+	bool wellDragDestination;
+	struct OpaqueControlRef* supervisor;  // SetControlSupervisor: the control that is to have the clicks of this one, or NULL
+#ifndef __LP64__
+	// a user pane's functions (SetControlData with the kControlUserPane...ProcTag tags), NULL for those the application did not set
+	ControlUserPaneDrawUPP paneDraw;
+	ControlUserPaneHitTestUPP paneHitTest;
+	ControlUserPaneTrackingUPP paneTracking;
+	ControlUserPaneIdleUPP paneIdle;
+	ControlUserPaneKeyDownUPP paneKeyDown;
+	ControlUserPaneActivateUPP paneActivate;
+	ControlUserPaneFocusUPP paneFocus;
+	ControlUserPaneBackgroundUPP paneBackground;
+#endif
+	bool unicodeText;       // edit text made as an edit unicode text control
+#ifndef __LP64__
+	ListHandle list;
+	bool listDoubleClick, listTracking;
+	UInt32 clickModifiers;
+#endif
+};
+
+// ------------------------------------------------------------------------------------------------
+// Basics
+// ------------------------------------------------------------------------------------------------
+
+#ifndef __LP64__
+// Set in a classic 68k program (_HISetClassicControlDefinitions)
+static HIClassicControlDefLoader g_classicControlLoader;
+#endif
+
+#ifndef __LP64__
+static void syncRecord(ControlRef c);
+static bool attachRecord(ControlRef c);
+#else
+static void syncRecord(ControlRef c) {}
+#endif
+
+static bool isControl(ControlRef c)
+{
+	return c && c->magic == kControlMagic;
+}
+
+bool _HIIsControl(ControlRef control)
+{
+	return isControl(control);
+}
+
+static bool isView(ControlRef c)
+{
+	return isControl(c);
+}
+
+static OSStatus controlHandler(EventHandlerCallRef call, EventRef event, void* userData);
+#ifndef __LP64__
+static void disposeExtraData(ControlRef c);
+static void resizeTabs(ControlRef c, SInt32 count);
+static void drawExtra(ControlRef c, CGContextRef ctx);
+static ControlPartCode hitTestExtra(ControlRef c, CGPoint local);
+static ControlPartCode trackExtra(ControlRef c, CGPoint start, ControlPartCode part, ControlActionUPP action);
+static OSStatus setExtraData(ControlRef c, ControlPartCode part, ResType tag, Size size, const void* data);
+static OSStatus getExtraData(ControlRef c, ControlPartCode part, ResType tag, Size bufferSize, void* buffer, Size* actualSize);
+#endif
+
+static const EventTypeSpec kControlHandlerTypes[] = {
+	{ kEventClassControl, kEventControlDraw },
+	{ kEventClassControl, kEventControlHitTest },
+	{ kEventClassControl, kEventControlClick },
+	{ kEventClassControl, kEventControlTrack },
+	{ kEventClassControl, kEventControlSimulateHit },
+	{ kEventClassControl, kEventControlHit },
+};
+
+static CGFloat sizeFont(ControlSize size)
+{
+	switch (size)
+	{
+		case kControlSizeSmall: return 11;
+		case kControlSizeMini: return 9;
+		case kControlSizeLarge: return 15;
+		default: return 13;
+	}
+}
+
+static ControlRef newControl(int cls, CGRect frame)
+{
+	// a program that can address only the low part of memory gets the record there (MacRecordHeap.h)
+	ControlRef c = _RecordNewPtr(sizeof(*c));
+
+	if (!c)
+		return NULL;
+	c->magic = kControlMagic;
+#ifndef __LP64__
+	// A classic program reads its controls through their ControlHandles (Macintosh Toolbox Essentials, Control Manager,
+	// "Control Records")
+	if (g_classicControlLoader && !attachRecord(c))
+	{
+		free(c->masterShadow);
+		_RecordDisposePtr(c);
+		return NULL;
+	}
+#endif
+	c->cls = cls;
+	c->frame = frame;
+	c->visible = true;
+	c->enabled = true;
+	c->activated = true;
+	c->drawingEnabled = true;
+	// QUIRK: the size of a control that was not given one is kControlSizeAuto. Not documented. Evidence: black-box
+	// observation on macOS 10.14.4 i386 (tier 2). Test: test_quirk_control_data_exact_size (the size tag)
+	c->size = kControlSizeAuto;
+	c->target = _HICreateEventTarget(NULL);
+	if (!c->target)
+	{
+		_RecordDisposePtr(c);
+		return NULL;
+	}
+	InstallEventHandler(c->target, controlHandler, sizeof(kControlHandlerTypes) / sizeof(kControlHandlerTypes[0]),
+		kControlHandlerTypes, c, NULL);
+	return c;
+}
+
+static CGRect rectFromQD(const Rect* r)
+{
+	return CGRectMake(r->left, r->top, r->right - r->left, r->bottom - r->top);
+}
+
+static void rectToQD(CGRect r, Rect* out)
+{
+	out->left = (short) floor(r.origin.x + 0.5);
+	out->top = (short) floor(r.origin.y + 0.5);
+	out->right = (short) floor(r.origin.x + r.size.width + 0.5);
+	out->bottom = (short) floor(r.origin.y + r.size.height + 0.5);
+}
+
+// The frame of the control in the coordinates of its window's content
+static CGRect windowFrame(ControlRef c)
+{
+	CGRect r = c->frame;
+
+	for (ControlRef p = c->parent; p; p = p->parent)
+	{
+		r.origin.x += p->frame.origin.x - p->boundsOrigin.x;
+		r.origin.y += p->frame.origin.y - p->boundsOrigin.y;
+	}
+	// The root view of a compositing window covers the frame of the window too (its title bar); the coordinates of the
+	// window's content start below it
+	ControlRef top = c;
+
+	while (top->parent)
+		top = top->parent;
+	r.origin.y -= top->structureTop;
+	return r;
+}
+
+static void invalidateControl(ControlRef c)
+{
+	syncRecord(c);
+	// A view that draws nothing (HIViewSetDrawingEnabled: the Dialog Manager draws the items of a dialog that are not controls) has
+	// nothing to erase and draw again: the area is its owner's, who draws it
+	if (c->window && c->visible && c->drawingEnabled)
+		_HIWindowInvalidateRect(c->window, windowFrame(c));
+}
+
+// Draws what is invalid now. A window that is not a compositing window shows the control as it changes.
+static void drawCustom(ControlRef c);
+static void drawButtonLike(ControlRef c, CGContextRef ctx);
+#ifndef __LP64__
+static void drawUserPane(ControlRef c);
+
+// A control that its application draws with QuickDraw: one of a definition function, or a user pane with a draw function
+static bool drawnByApplication(ControlRef c)
+{
+	return c->cls == kClassCustom || (c->cls == kClassUserPane && c->paneDraw);
+}
+#endif
+
+static void changed(ControlRef c)
+{
+	if (!c->window)
+		return;
+#ifndef __LP64__
+	// a control of a definition function, or a user pane's draw function, draws over what the application drew, with no background
+	// under it
+	if (drawnByApplication(c))
+	{
+		drawCustom(c);
+		drawUserPane(c);
+		return;
+	}
+#endif
+	invalidateControl(c);
+	_HIWindowRenderNow(c->window);
+}
+
+#ifndef __LP64__
+// ------------------------------------------------------------------------------------------------
+// Control definition functions of the classic environment
+// ------------------------------------------------------------------------------------------------
+
+// The control record of Macintosh Toolbox Essentials, Control Manager, "Control Records"
+struct ControlRecordClassic
+{
+	ControlRef nextControl;
+	WindowRef contrlOwner;
+	Rect contrlRect;
+	UInt8 contrlVis;
+	UInt8 contrlHilite;
+	SInt16 contrlValue;
+	SInt16 contrlMin;
+	SInt16 contrlMax;
+	Handle contrlDefProc;
+	Handle contrlData;
+	ControlActionUPP contrlAction;
+	SInt32 contrlRfCon;
+	Str255 contrlTitle;
+};
+_Static_assert(offsetof(struct ControlRecordClassic, contrlRect) == 8 && offsetof(struct ControlRecordClassic, contrlVis) == 16 &&
+	offsetof(struct ControlRecordClassic, contrlValue) == 18 && offsetof(struct ControlRecordClassic, contrlData) == 28 &&
+	offsetof(struct ControlRecordClassic, contrlRfCon) == 36 && offsetof(struct ControlRecordClassic, contrlTitle) == 40 &&
+	sizeof(struct ControlRecordClassic) == 296, "the layout of the control record");
+
+
+void _HISetClassicControlDefinitions(HIClassicControlDefLoader loader)
+{
+	g_classicControlLoader = loader;
+}
+
+static HIClassicResourceLoader g_classicResourceLoader;
+
+void _HISetClassicResourceLoader(HIClassicResourceLoader loader)
+{
+	g_classicResourceLoader = loader;
+}
+
+unsigned char* _HICopyClassicResource(ResType type, SInt16 resourceID, Size* size)
+{
+	*size = 0;
+	return g_classicResourceLoader ? g_classicResourceLoader(type, resourceID, size) : NULL;
+}
+
+Handle _HINewClassicResourceHandle(ResType type, SInt16 resourceID)
+{
+	Size size;
+	unsigned char* bytes = _HICopyClassicResource(type, resourceID, &size);
+	Handle h = NULL;
+
+	if (bytes && (h = NewHandle(size)) != NULL)
+		memcpy(*h, bytes, size);
+	free(bytes);
+	return h;
+}
+
+// The registered control definition functions (RegisterControlDefinition), by the resource ID of the definition
+static struct { SInt16 id; ControlDefProcPtr proc; } *g_definitions;
+static size_t g_definitionCount;
+
+OSStatus RegisterControlDefinition(SInt16 inCDEFResID, const ControlDefSpec* inControlDef, ControlCNTLToCollectionUPP inConversionProc)
+{
+	if (!inControlDef || inControlDef->defType != kControlDefProcPtr || !inControlDef->u.defProc)
+		return paramErr;
+	for (size_t i = 0; i < g_definitionCount; i++)
+	{
+		if (g_definitions[i].id == inCDEFResID)
+		{
+			g_definitions[i].proc = inControlDef->u.defProc;
+			return noErr;
+		}
+	}
+	void* grown = realloc(g_definitions, (g_definitionCount + 1) * sizeof(g_definitions[0]));
+
+	if (!grown)
+		return memFullErr;
+	g_definitions = grown;
+	g_definitions[g_definitionCount].id = inCDEFResID;
+	g_definitions[g_definitionCount].proc = inControlDef->u.defProc;
+	g_definitionCount++;
+	return noErr;
+}
+
+static ControlDefProcPtr findDefinition(SInt16 id)
+{
+	for (size_t i = 0; i < g_definitionCount; i++)
+	{
+		if (g_definitions[i].id == id)
+			return g_definitions[i].proc;
+	}
+	return NULL;
+}
+
+static void rectToQD(CGRect r, Rect* out);
+static CGRect windowFrame(ControlRef c);
+static bool latentVisible(ControlRef c);
+void GetPort(GrafPtr* port);
+void SetPort(GrafPtr port);
+RgnHandle NewRgn(void);
+void DisposeRgn(RgnHandle region);
+void RectRgn(RgnHandle region, const Rect* rect);
+void SectRgn(RgnHandle a, RgnHandle b, RgnHandle dest);
+void GetClip(RgnHandle region);
+void SetClip(RgnHandle region);
+
+// What the definition function reads: the record as the Control Manager keeps it
+static void recordFromControl(ControlRef c)
+{
+	struct ControlRecordClassic* r = c->master;
+
+	if (!r)
+		return;
+	r->nextControl = c->next;
+	r->contrlOwner = c->window;
+	rectToQD(windowFrame(c), &r->contrlRect);
+	r->contrlVis = c->visible ? 255 : 0;
+	r->contrlHilite = (UInt8) c->hilite;
+	r->contrlValue = (SInt16) c->value;
+	r->contrlMin = (SInt16) c->min;
+	r->contrlMax = (SInt16) c->max;
+	r->contrlAction = c->action;
+	r->contrlRfCon = (SInt32) c->refCon;
+	r->contrlTitle[0] = 0;
+	if (c->title)
+	{
+		CFIndex used = 0;
+		CFRange all = CFRangeMake(0, CFStringGetLength(c->title));
+
+		if (CFStringGetBytes(c->title, all, kCFStringEncodingMacRoman, '?', false, r->contrlTitle + 1, 255, &used) > 0)
+			r->contrlTitle[0] = (UInt8) used;
+	}
+}
+
+// What the program or a definition function wrote into the record since Darling last filled it: the fields that they may change
+static void controlFromRecord(ControlRef c)
+{
+	const struct ControlRecordClassic* r = c->master;
+	const struct ControlRecordClassic* was = c->masterShadow;
+
+	if (!r || !was)
+		return;
+	if (r->contrlHilite != was->contrlHilite)
+		c->hilite = r->contrlHilite;
+	if (r->contrlValue != was->contrlValue)
+		c->value = r->contrlValue;
+	if (r->contrlMin != was->contrlMin)
+		c->min = r->contrlMin;
+	if (r->contrlMax != was->contrlMax)
+		c->max = r->contrlMax;
+	if (r->contrlRfCon != was->contrlRfCon)
+		c->refCon = r->contrlRfCon;
+}
+
+// Takes in what was written into the record, then makes the record say what the control is
+static void syncRecord(ControlRef c)
+{
+	if (!c->master)
+		return;
+	controlFromRecord(c);
+	recordFromControl(c);
+	*c->masterShadow = *(struct ControlRecordClassic*) c->master;
+}
+
+static bool attachRecord(ControlRef c)
+{
+	if (c->master)
+		return true;
+	c->masterShadow = calloc(1, sizeof(struct ControlRecordClassic));
+	c->master = c->masterShadow ? _RecordNewPtr(sizeof(struct ControlRecordClassic)) : NULL;
+	if (!c->master)
+		return false;
+	memset(c->master, 0, sizeof(struct ControlRecordClassic));
+	return true;
+}
+
+static SInt32 callDefinition(ControlRef c, SInt16 message, SInt32 param)
+{
+	SInt32 result;
+
+	if (!c->defProc)
+		return 0;
+	syncRecord(c);
+	result = c->defProc(c->varCode, c, message, param);
+	if (isControl(c))
+		controlFromRecord(c);
+	return result;
+}
+
+// The control draws itself (the definition function's drawCntl) into the window's port, clipped to the control's rectangle
+static void drawCustom(ControlRef c)
+{
+	GrafPtr saved = NULL, port;
+	RgnHandle clip, box;
+	Rect r;
+
+	if (c->cls != kClassCustom || !c->defProc || !c->window || !latentVisible(c) || !_HIWindowIsShown(c->window))
+		return;
+	port = (GrafPtr) GetWindowPort(c->window);
+	if (!port)
+		return;
+	GetPort(&saved);
+	SetPort(port);
+	clip = NewRgn();
+	box = NewRgn();
+	GetClip(clip);
+	rectToQD(windowFrame(c), &r);
+	RectRgn(box, &r);
+	SectRgn(clip, box, box);
+	SetClip(box);
+	callDefinition(c, drawCntl, kControlEntireControl);
+	SetClip(clip);
+	DisposeRgn(clip);
+	DisposeRgn(box);
+	SetPort(saved);
+}
+
+// The System's standard definition of buttons, checkboxes and radio buttons (the 'CDEF' resource 0), which a program's own definition
+// calls for the messages it passes on: the variation code says which of the three (pushButProc 0, checkBoxProc 1, radioButProc 2;
+// Macintosh Toolbox Essentials, Control Manager, "Control Definition IDs"), and the messages are those of "Defining Your Own Controls"
+SInt32 _HIStandardControlDefinition(SInt16 varCode, ControlRef c, SInt16 message, void* param)
+{
+	static const int classes[] = { kClassPushButton, kClassCheckBox, kClassRadioButton };
+	unsigned variant = varCode & 7;
+	Rect r;
+
+	if (!isControl(c) || !c->window || variant >= sizeof(classes) / sizeof(classes[0]))
+		return 0;
+	controlFromRecord(c);
+	rectToQD(windowFrame(c), &r);
+
+	switch (message)
+	{
+		case drawCntl:
+		{
+			if (!latentVisible(c) || !_HIWindowIsShown(c->window))
+				return 0;
+
+			CGContextRef ctx = _HIWindowBeginDrawing(c->window);
+
+			if (!ctx)
+				return 0;
+
+			CGRect frame = windowFrame(c);
+			int own = c->cls;
+
+			CGContextSaveGState(ctx);
+			CGContextClipToRect(ctx, frame);
+			CGContextTranslateCTM(ctx, frame.origin.x, frame.origin.y);
+			c->cls = classes[variant];
+			drawButtonLike(c, ctx);
+			c->cls = own;
+			CGContextRestoreGState(ctx);
+			_HIWindowEndDrawing(c->window, ctx, frame);
+			return 0;
+		}
+
+		case testCntl:
+		{
+			UInt32 packed = (UInt32) (uintptr_t) param;
+			Point where = { (short) (packed >> 16), (short) packed };
+
+			if (c->hilite >= kControlDisabledPart || !PtInRect(where, &r))
+				return kControlNoPart;
+			return variant == 0 ? kControlButtonPart : kControlCheckBoxPart;
+		}
+
+		case calcCRgns:
+		case calcCntlRgn:
+			if (param)
+				RectRgn((RgnHandle) param, &r);
+			return 0;
+
+		default:
+			// initCntl, dispCntl and the rest: a button keeps nothing of its own
+			return 0;
+	}
+}
+
+// A user pane's draw function draws it into the window's port, clipped to the pane's rectangle (Control Manager Reference,
+// ControlUserPaneDrawProcPtr: the whole pane is asked for, kControlEntireControl)
+static void drawUserPane(ControlRef c)
+{
+	GrafPtr saved = NULL, port;
+	RgnHandle clip, box;
+	Rect r;
+
+	if (c->cls != kClassUserPane || !c->paneDraw || !c->drawingEnabled || !c->window || !latentVisible(c) || !_HIWindowIsShown(c->window))
+		return;
+	port = (GrafPtr) GetWindowPort(c->window);
+	if (!port)
+		return;
+	GetPort(&saved);
+	SetPort(port);
+	clip = NewRgn();
+	box = NewRgn();
+	GetClip(clip);
+	rectToQD(windowFrame(c), &r);
+	RectRgn(box, &r);
+	SectRgn(clip, box, box);
+	SetClip(box);
+	c->paneDraw(c, kControlEntireControl);
+	SetClip(clip);
+	DisposeRgn(clip);
+	DisposeRgn(box);
+	SetPort(saved);
+}
+
+// The part of a user pane that a point of the window (local coordinates) is in: its hit test function's answer
+static ControlPartCode testUserPane(ControlRef c, CGPoint windowPoint)
+{
+	Point where = { (short) floor(windowPoint.y), (short) floor(windowPoint.x) };
+
+	return c->paneHitTest ? c->paneHitTest(c, where) : kControlNoPart;
+}
+
+// The part of the control that a point of the window (local coordinates) is in: the definition function's testCntl
+static ControlPartCode testCustom(ControlRef c, CGPoint windowPoint)
+{
+	Point where = { (short) floor(windowPoint.y), (short) floor(windowPoint.x) };
+	SInt32 packed = (SInt32) (((UInt32) (UInt16) where.v << 16) | (UInt16) where.h);
+
+	return (ControlPartCode) (SInt16) callDefinition(c, testCntl, packed);
+}
+#endif
+
+// The control and its superviews are visible
+static bool latentVisible(ControlRef c)
+{
+	for (; c; c = c->parent)
+	{
+		if (!c->visible)
+			return false;
+	}
+	return true;
+}
+
+static void setWindowOf(ControlRef c, WindowRef window)
+{
+	c->window = window;
+	_HISetEventTargetNext(c->target, window ? GetWindowEventTarget(window) : NULL);
+	for (ControlRef child = c->firstChild; child; child = child->next)
+		setWindowOf(child, window);
+}
+
+// A notification of the control (with the control as its direct object) for the caller's parameters, or NULL
+static EventRef createNotification(ControlRef c, UInt32 kind)
+{
+	EventRef event;
+
+	if (CreateEvent(NULL, kEventClassControl, kind, _HICurrentTime(), kEventAttributeNone, &event) != noErr)
+		return NULL;
+	SetEventParameter(event, kEventParamDirectObject, typeControlRef, sizeof(c), &c);
+	return event;
+}
+
+// Sends a notification of createNotification() to the control, and releases it
+static void sendNotificationEvent(ControlRef c, EventRef event)
+{
+	if (!event)
+		return;
+	SendEventToEventTarget(event, c->target);
+	ReleaseEvent(event);
+}
+
+static void sendNotification(ControlRef c, UInt32 kind)
+{
+	sendNotificationEvent(c, createNotification(c, kind));
+}
+
+static void windowChangedFor(ControlRef c)
+{
+	if (c->window)
+		sendNotification(c, kEventControlOwningWindowChanged);
+}
+
+// ------------------------------------------------------------------------------------------------
+// The hierarchy
+// ------------------------------------------------------------------------------------------------
+
+static void unlinkControl(ControlRef c)
+{
+	ControlRef parent = c->parent;
+
+	if (!parent)
+		return;
+	if (c->prev)
+		c->prev->next = c->next;
+	else
+		parent->firstChild = c->next;
+	if (c->next)
+		c->next->prev = c->prev;
+	else
+		parent->lastChild = c->prev;
+	c->parent = c->prev = c->next = NULL;
+}
+
+static void linkControl(ControlRef parent, ControlRef c, ControlRef before /* NULL: in front */)
+{
+	c->parent = parent;
+	c->prev = before ? before->prev : parent->lastChild;
+	c->next = before;
+	if (c->prev)
+		c->prev->next = c;
+	else
+		parent->firstChild = c;
+	if (before)
+		before->prev = c;
+	else
+		parent->lastChild = c;
+}
+
+static bool isAncestor(ControlRef ancestor, ControlRef c)
+{
+	for (; c; c = c->parent)
+	{
+		if (c == ancestor)
+			return true;
+	}
+	return false;
+}
+
+static bool canEmbed(ControlRef c)
+{
+	return c->cls == kClassRoot || c->cls == kClassGroupBox || c->cls == kClassUserPane || c->cls == kClassTabs ||
+		c->cls == kClassPlacard || c->cls == kClassWindowHeader;
+}
+
+OSStatus HIViewAddSubview(HIViewRef inParent, HIViewRef inNewChild)
+{
+	if (!isView(inParent) || !isView(inNewChild))
+		return paramErr;
+	if (inParent == inNewChild || isAncestor(inNewChild, inParent) || inNewChild->cls == kClassRoot)
+		return paramErr;
+
+	if (inNewChild->parent)
+	{
+		invalidateControl(inNewChild);
+		unlinkControl(inNewChild);
+	}
+	linkControl(inParent, inNewChild, NULL);
+	setWindowOf(inNewChild, inParent->window);
+	EventRef added = createNotification(inParent, kEventControlAddedSubControl);
+	if (added)
+	{
+		ControlRef sub = inNewChild;
+		SetEventParameter(added, kEventParamControlSubControl, typeControlRef, sizeof(sub), &sub);
+	}
+	sendNotificationEvent(inParent, added);
+	windowChangedFor(inNewChild);
+	invalidateControl(inNewChild);
+	return noErr;
+}
+
+OSStatus HIViewRemoveFromSuperview(HIViewRef inView)
+{
+	if (!isView(inView))
+		return paramErr;
+	if (!inView->parent)
+		return noErr;
+
+	ControlRef parent = inView->parent;
+
+	EventRef removing = createNotification(parent, kEventControlRemovingSubControl);
+	if (removing)
+	{
+		ControlRef sub = inView;
+		SetEventParameter(removing, kEventParamControlSubControl, typeControlRef, sizeof(sub), &sub);
+	}
+	sendNotificationEvent(parent, removing);
+	invalidateControl(inView);
+	unlinkControl(inView);
+	setWindowOf(inView, NULL);
+	return noErr;
+}
+
+HIViewRef HIViewGetSuperview(HIViewRef inView)
+{
+	return isView(inView) ? inView->parent : NULL;
+}
+
+HIViewRef HIViewGetFirstSubview(HIViewRef inView)
+{
+	return isView(inView) ? inView->lastChild : NULL;
+}
+
+#ifndef __LP64__
+HIViewRef HIViewGetLastSubview(HIViewRef inView)
+{
+	return isView(inView) ? inView->firstChild : NULL;
+}
+#endif
+
+HIViewRef HIViewGetNextView(HIViewRef inView)
+{
+	return isView(inView) ? inView->prev : NULL;
+}
+
+#ifndef __LP64__
+HIViewRef HIViewGetPreviousView(HIViewRef inView)
+{
+	return isView(inView) ? inView->next : NULL;
+}
+#endif
+
+OSStatus HIViewSetZOrder(HIViewRef inView, HIViewZOrderOp inOp, HIViewRef inOther)
+{
+	if (!isView(inView) || !inView->parent)
+		return paramErr;
+	if (inOther && (!isView(inOther) || inOther->parent != inView->parent || inOther == inView))
+		return paramErr;
+
+	ControlRef parent = inView->parent;
+
+	unlinkControl(inView);
+	if (inOp == kHIViewZOrderAbove)
+		linkControl(parent, inView, inOther ? inOther->next : NULL);
+	else if (inOp == kHIViewZOrderBelow)
+		linkControl(parent, inView, inOther ? inOther : parent->firstChild);
+	else
+	{
+		linkControl(parent, inView, NULL);
+		return paramErr;
+	}
+	invalidateControl(inView);
+	return noErr;
+}
+
+WindowRef HIViewGetWindow(HIViewRef inView)
+{
+	return isView(inView) ? inView->window : NULL;
+}
+
+WindowRef GetControlOwner(ControlRef control)
+{
+	return isControl(control) ? control->window : NULL;
+}
+
+HIViewRef HIViewGetRoot(WindowRef inWindow)
+{
+	return IsValidWindowPtr(inWindow) ? _HIWindowGetRootControl(inWindow) : NULL;
+}
+
+OSStatus GetRootControl(WindowRef inWindow, ControlRef* outControl)
+{
+	if (!outControl)
+		return paramErr;
+	if (!IsValidWindowPtr(inWindow))
+		return errInvalidWindowPtr;
+	*outControl = _HIWindowGetRootControl(inWindow);
+	return *outControl ? noErr : errNoRootControl;
+}
+
+OSStatus CreateRootControl(WindowRef inWindow, ControlRef* outControl)
+{
+	if (!outControl)
+		return paramErr;
+	*outControl = NULL;
+	if (!IsValidWindowPtr(inWindow))
+		return errInvalidWindowPtr;
+	if (_HIWindowGetRootControl(inWindow))
+		return errRootAlreadyExists;
+
+	CGRect content = _HIWindowGetContentRect(inWindow);
+	CGFloat structureTop = _HIWindowIsCompositing(inWindow) ? _HIWindowStructureTop(inWindow) : 0;
+	ControlRef root = newControl(kClassRoot, CGRectMake(0, 0, content.size.width, content.size.height + structureTop));
+
+	if (root)
+		root->structureTop = structureTop;
+
+	if (!root)
+		return memFullErr;
+	root->window = inWindow;
+	_HISetEventTargetNext(root->target, GetWindowEventTarget(inWindow));
+	root->id = (ControlID) { 0, 0 };
+	root->features = kControlSupportsEmbedding;
+	_HIWindowSetRootControl(inWindow, root);
+	*outControl = root;
+	return noErr;
+}
+
+const HIViewID kHIViewWindowContentID = { 'wind', 1 };
+
+void _HIControlsWindowCreated(WindowRef window)
+{
+	// A compositing window has its root view, with a content view that fills it
+	if (!_HIWindowIsCompositing(window))
+		return;
+
+	ControlRef root;
+
+	if (CreateRootControl(window, &root) != noErr)
+		return;
+
+	ControlRef content = newControl(kClassUserPane, CGRectMake(0, root->structureTop, root->frame.size.width, root->frame.size.height - root->structureTop));
+
+	if (!content)
+		return;
+	content->id = kHIViewWindowContentID;
+	content->features = kControlSupportsEmbedding;
+	linkControl(root, content, NULL);
+	setWindowOf(content, window);
+}
+
+static void disposeTree(ControlRef c)
+{
+#ifndef __LP64__
+	disposeExtraData(c);
+#endif
+	while (c->lastChild)
+		disposeTree(c->lastChild);
+	if (c->window)
+	{
+		ControlRef root = _HIWindowGetRootControl(c->window);
+
+		if (root && root->focusControl == c)
+			root->focusControl = NULL;
+		if (root && root->defaultButton == c)
+			root->defaultButton = NULL;
+		if (root && root->cancelButton == c)
+			root->cancelButton = NULL;
+	}
+	sendNotification(c, kEventControlDispose);
+#ifndef __LP64__
+	_HIHelpForget(c);
+	if (c->cls == kClassCustom)
+	{
+		callDefinition(c, dispCntl, 0);
+		c->defProc = NULL;
+	}
+#endif
+	unlinkControl(c);
+	while (c->properties)
+	{
+		struct ControlProperty* p = c->properties;
+
+		c->properties = p->next;
+		free(p);
+	}
+#ifndef __LP64__
+	if (c->auxRecord)
+		DisposeHandle((Handle) c->auxRecord);
+#endif
+	if (c->title)
+		CFRelease(c->title);
+	if (c->menu && c->menuOwned)
+		CFRelease((CFTypeRef) c->menu);
+	_HIDestroyEventTarget(c->target);
+	c->magic = 0;
+	if (c->master)
+		_RecordDisposePtr(c->master);
+	free(c->masterShadow);
+	_RecordDisposePtr(c);
+}
+
+void _HIControlsWindowDisposing(WindowRef window)
+{
+	ControlRef root = _HIWindowGetRootControl(window);
+
+	if (root)
+	{
+		_HIWindowSetRootControl(window, NULL);
+		disposeTree(root);
+	}
+}
+
+static void disposeOne(ControlRef c)
+{
+	WindowRef window = c->window;
+	CGRect where = windowFrame(c);
+
+	if (window && c->cls == kClassRoot)
+		_HIWindowSetRootControl(window, NULL);
+	disposeTree(c);
+	if (window && IsValidWindowPtr(window))
+		_HIWindowInvalidateRect(window, where);
+}
+
+#ifndef __LP64__
+void DisposeControl(ControlRef theControl)
+{
+	if (isControl(theControl))
+		disposeOne(theControl);
+}
+#endif
+
+void _HIControlsWindowResized(WindowRef window, int width, int height)
+{
+	ControlRef root = _HIWindowGetRootControl(window);
+
+	if (!root)
+		return;
+	root->frame.size = CGSizeMake(width, height + root->structureTop);
+	// The content view of a compositing window follows
+	for (ControlRef c = root->firstChild; c; c = c->next)
+	{
+		if (c->id.signature == kHIViewWindowContentID.signature && c->id.id == kHIViewWindowContentID.id)
+			c->frame = CGRectMake(0, root->structureTop, width, height);
+	}
+}
+
+// The views below c that draw something: each is drawn again by itself
+static void invalidateTree(ControlRef c)
+{
+	for (ControlRef child = c->firstChild; child; child = child->next)
+	{
+		invalidateControl(child);
+		invalidateTree(child);
+	}
+}
+
+void _HIControlsWindowActivationChanged(WindowRef window)
+{
+	ControlRef root = _HIWindowGetRootControl(window);
+
+	if (!root)
+		return;
+	if (_HIWindowIsCompositing(window))
+		_HIWindowInvalidateRect(window, windowFrame(root));
+	else
+	{
+		// The controls are drawn again to show whether the window is active. What the application drew between them (the items of
+		// a dialog that are not controls) is not drawn over: only the application knows how to draw it
+		invalidateTree(root);
+#ifndef __LP64__
+		// The default button's look and title colour change with the activation, also in a window whose program draws nothing again
+		if (root->defaultButton && !_HIDialogsClassicProgram() && IsWindowVisible(window) && isControl(root->defaultButton))
+		{
+			// erased first, or the antialiased edge of the other look stays around it
+			GrafPtr saved = NULL;
+			Rect bounds;
+
+			GetPort(&saved);
+			SetPortWindowPort(window);
+			GetControlBounds(root->defaultButton, &bounds);
+			EraseRect(&bounds);
+			SetPort(saved);
+			Draw1Control(root->defaultButton);
+		}
+#endif
+	}
+}
+
+// ------------------------------------------------------------------------------------------------
+// IDs and finding
+// ------------------------------------------------------------------------------------------------
+
+static ControlRef findByID(ControlRef c, const ControlID* id)
+{
+	if (c->id.signature == id->signature && c->id.id == id->id && !(c->cls == kClassRoot))
+		return c;
+	for (ControlRef child = c->lastChild; child; child = child->prev)
+	{
+		ControlRef found = findByID(child, id);
+
+		if (found)
+			return found;
+	}
+	return NULL;
+}
+
+OSStatus HIViewFindByID(HIViewRef inStartView, HIViewID inID, HIViewRef* outControl)
+{
+	if (!outControl)
+		return paramErr;
+	*outControl = NULL;
+	if (!isView(inStartView))
+		return paramErr;
+
+	// The content view of a window that has only the classic root is the root itself
+	if (inID.signature == kHIViewWindowContentID.signature && inID.id == kHIViewWindowContentID.id)
+	{
+		ControlRef found = findByID(inStartView, &inID);
+
+		*outControl = found ? found : (inStartView->cls == kClassRoot ? inStartView : NULL);
+		return *outControl ? noErr : errUnknownControl;
+	}
+	*outControl = findByID(inStartView, &inID);
+	return *outControl ? noErr : errUnknownControl;
+}
+
+OSStatus GetControlByID(WindowRef inWindow, const ControlID* inID, ControlRef* outControl)
+{
+	if (!inID || !outControl)
+		return paramErr;
+	*outControl = NULL;
+	if (!IsValidWindowPtr(inWindow))
+		return errInvalidWindowPtr;
+
+	ControlRef root = _HIWindowGetRootControl(inWindow);
+
+	if (!root)
+		return errNoRootControl;
+	return HIViewFindByID(root, *inID, outControl);
+}
+
+#ifndef __LP64__
+OSStatus GetControlID(ControlRef inControl, ControlID* outID)
+{
+	if (!isControl(inControl) || !outID)
+		return paramErr;
+	*outID = inControl->id;
+	return noErr;
+}
+
+OSStatus SetControlID(ControlRef inControl, const ControlID* inID)
+{
+	if (!isControl(inControl) || !inID)
+		return paramErr;
+	inControl->id = *inID;
+	return noErr;
+}
+#endif
+
+// ------------------------------------------------------------------------------------------------
+// Geometry
+// ------------------------------------------------------------------------------------------------
+
+OSStatus HIViewGetBounds(HIViewRef inView, HIRect* outRect)
+{
+	if (!isView(inView) || !outRect)
+		return paramErr;
+	*outRect = CGRectMake(inView->boundsOrigin.x, inView->boundsOrigin.y, inView->frame.size.width, inView->frame.size.height);
+	return noErr;
+}
+
+OSStatus HIViewGetFrame(HIViewRef inView, HIRect* outRect)
+{
+	if (!isView(inView) || !outRect)
+		return paramErr;
+	*outRect = inView->frame;
+	return noErr;
+}
+
+OSStatus HIViewSetFrame(HIViewRef inView, const HIRect* inRect)
+{
+	if (!isView(inView) || !inRect)
+		return paramErr;
+	if (CGRectEqualToRect(inView->frame, *inRect))
+		return noErr;
+
+	CGRect previous = inView->frame;
+
+	invalidateControl(inView);
+	inView->frame = *inRect;
+	invalidateControl(inView);
+	EventRef event = createNotification(inView, kEventControlBoundsChanged);
+	if (event)
+	{
+		HIRect original = CGRectMake(inView->boundsOrigin.x, inView->boundsOrigin.y, previous.size.width, previous.size.height);
+		HIRect current = CGRectMake(inView->boundsOrigin.x, inView->boundsOrigin.y, inRect->size.width, inRect->size.height);
+		UInt32 attributes = 0;
+
+		if (previous.origin.x != inRect->origin.x || previous.origin.y != inRect->origin.y)
+			attributes |= 1 << 1; // kControlBoundsChangePositionChanged
+		if (previous.size.width != inRect->size.width || previous.size.height != inRect->size.height)
+			attributes |= 1 << 2; // kControlBoundsChangeSizeChanged
+		SetEventParameter(event, kEventParamAttributes, typeUInt32, sizeof(attributes), &attributes);
+		SetEventParameter(event, kEventParamOriginalBounds, typeHIRect, sizeof(original), &original);
+		SetEventParameter(event, kEventParamPreviousBounds, typeHIRect, sizeof(original), &original);
+		SetEventParameter(event, kEventParamCurrentBounds, typeHIRect, sizeof(current), &current);
+	}
+	sendNotificationEvent(inView, event);
+	if (inView->window)
+		_HIWindowRenderNow(inView->window);
+	return noErr;
+}
+
+OSStatus HIViewMoveBy(HIViewRef inView, CGFloat inDX, CGFloat inDY)
+{
+	if (!isView(inView))
+		return paramErr;
+
+	CGRect frame = inView->frame;
+
+	frame.origin.x += inDX;
+	frame.origin.y += inDY;
+	return HIViewSetFrame(inView, &frame);
+}
+
+OSStatus HIViewSetBoundsOrigin(HIViewRef inView, CGFloat inX, CGFloat inY)
+{
+	if (!isView(inView))
+		return paramErr;
+	inView->boundsOrigin = CGPointMake(inX, inY);
+	changed(inView);
+	return noErr;
+}
+
+OSStatus HIViewConvertPoint(HIPoint* ioPoint, HIViewRef inSourceView, HIViewRef inDestView)
+{
+	if (!ioPoint)
+		return paramErr;
+	if ((inSourceView && !isView(inSourceView)) || (inDestView && !isView(inDestView)))
+		return paramErr;
+
+	// A NULL view is the root view of the window (the coordinates start at the top of the window's frame)
+	CGPoint p = *ioPoint;
+	WindowRef window = inSourceView ? inSourceView->window : (inDestView ? inDestView->window : NULL);
+	ControlRef root = window ? _HIWindowGetRootControl(window) : NULL;
+	CGFloat rootTop = root ? root->structureTop : 0;
+
+	if (!inSourceView)
+		p.y -= rootTop;
+
+	if (inSourceView)
+	{
+		CGRect f = windowFrame(inSourceView);
+
+		p.x += f.origin.x - inSourceView->boundsOrigin.x;
+		p.y += f.origin.y - inSourceView->boundsOrigin.y;
+	}
+	if (inDestView)
+	{
+		CGRect f = windowFrame(inDestView);
+
+		p.x -= f.origin.x - inDestView->boundsOrigin.x;
+		p.y -= f.origin.y - inDestView->boundsOrigin.y;
+	}
+	if (!inDestView)
+		p.y += rootTop;
+	*ioPoint = p;
+	return noErr;
+}
+
+OSStatus HIViewConvertRect(HIRect* ioRect, HIViewRef inSourceView, HIViewRef inDestView)
+{
+	if (!ioRect)
+		return paramErr;
+
+	HIPoint origin = ioRect->origin;
+	OSStatus status = HIViewConvertPoint(&origin, inSourceView, inDestView);
+
+	if (status == noErr)
+		ioRect->origin = origin;
+	return status;
+}
+
+Rect* GetControlBounds(ControlRef control, Rect* bounds)
+{
+	if (!bounds)
+		return NULL;
+	if (!isControl(control))
+	{
+		*bounds = (Rect) { 0, 0, 0, 0 };
+		return bounds;
+	}
+	rectToQD(windowFrame(control), bounds);
+	return bounds;
+}
+
+#ifndef __LP64__
+void SetControlBounds(ControlRef control, const Rect* bounds)
+{
+	if (!isControl(control) || !bounds)
+		return;
+
+	CGRect r = rectFromQD(bounds);
+
+	// The rectangle is in the window's coordinates: the frame is in the superview's
+	if (control->parent)
+	{
+		CGRect parent = windowFrame(control->parent);
+
+		r.origin.x -= parent.origin.x - control->parent->boundsOrigin.x;
+		r.origin.y -= parent.origin.y - control->parent->boundsOrigin.y;
+	}
+	HIViewSetFrame(control, &r);
+}
+
+void MoveControl(ControlRef theControl, SInt16 h, SInt16 v)
+{
+	if (!isControl(theControl))
+		return;
+
+	Rect bounds;
+
+	GetControlBounds(theControl, &bounds);
+	OffsetRect(&bounds, h - bounds.left, v - bounds.top);
+	SetControlBounds(theControl, &bounds);
+}
+
+void SizeControl(ControlRef theControl, SInt16 w, SInt16 h)
+{
+	if (!isControl(theControl))
+		return;
+
+	Rect bounds;
+
+	GetControlBounds(theControl, &bounds);
+	bounds.right = bounds.left + w;
+	bounds.bottom = bounds.top + h;
+	SetControlBounds(theControl, &bounds);
+}
+#endif
+
+// ------------------------------------------------------------------------------------------------
+// Visibility, state
+// ------------------------------------------------------------------------------------------------
+
+OSStatus HIViewSetVisible(HIViewRef inView, Boolean inVisible)
+{
+	if (!isView(inView))
+		return paramErr;
+	if (inView->visible == (inVisible != 0))
+		return noErr;
+	if (!inVisible)
+		invalidateControl(inView);
+	inView->visible = inVisible != 0;
+#ifndef __LP64__
+	if (inVisible && !drawnByApplication(inView))
+#else
+	if (inVisible && inView->cls != kClassCustom)
+#endif
+		invalidateControl(inView);
+	sendNotification(inView, kEventControlVisibilityChanged);
+	if (inView->window)
+		_HIWindowRenderNow(inView->window);
+#ifndef __LP64__
+	if (inVisible && drawnByApplication(inView))
+	{
+		drawCustom(inView);
+		drawUserPane(inView);
+	}
+#endif
+	return noErr;
+}
+
+Boolean HIViewIsVisible(HIViewRef inView)
+{
+	// A view is visible when it and its superviews are and the window is shown
+	return isView(inView) && latentVisible(inView) && (!inView->window || _HIWindowIsShown(inView->window));
+}
+
+Boolean IsControlVisible(ControlRef inControl)
+{
+	return isControl(inControl) && inControl->visible;
+}
+
+#ifndef __LP64__
+void ShowControl(ControlRef theControl)
+{
+	HIViewSetVisible(theControl, true);
+}
+
+void HideControl(ControlRef theControl)
+{
+	HIViewSetVisible(theControl, false);
+}
+#endif
+
+OSStatus HIViewSetEnabled(HIViewRef inView, Boolean inEnabled)
+{
+	if (!isView(inView))
+		return paramErr;
+	if (inView->enabled == (inEnabled != 0))
+		return noErr;
+	inView->enabled = inEnabled != 0;
+	sendNotification(inView, kEventControlEnabledStateChanged);
+	changed(inView);
+	return noErr;
+}
+
+Boolean HIViewIsEnabled(HIViewRef inView)
+{
+	return isView(inView) && inView->enabled;
+}
+
+OSStatus EnableControl(ControlRef inControl)
+{
+	return HIViewSetEnabled(inControl, true);
+}
+
+OSStatus DisableControl(ControlRef inControl)
+{
+	return HIViewSetEnabled(inControl, false);
+}
+
+#ifndef __LP64__
+Boolean IsControlEnabled(ControlRef inControl)
+{
+	return HIViewIsEnabled(inControl);
+}
+#endif
+
+OSStatus HIViewSetActivated(HIViewRef inView, Boolean inSetActivated)
+{
+	if (!isView(inView))
+		return paramErr;
+	if (inView->activated != (inSetActivated != 0))
+	{
+		inView->activated = inSetActivated != 0;
+		sendNotification(inView, inSetActivated ? kEventControlActivate : kEventControlDeactivate);
+#ifndef __LP64__
+		if (inView->cls == kClassUserPane && inView->paneActivate)
+			inView->paneActivate(inView, inSetActivated != 0);
+#endif
+		changed(inView);
+	}
+	return noErr;
+}
+
+Boolean HIViewIsActive(HIViewRef inView, Boolean* outIsLatentActive)
+{
+	if (!isView(inView))
+		return false;
+
+	bool latent = inView->activated;
+
+	if (outIsLatentActive)
+		*outIsLatentActive = latent;
+	return latent && (!inView->window || _HIWindowControlsActive(inView->window));
+}
+
+OSStatus ActivateControl(ControlRef inControl)
+{
+	return HIViewSetActivated(inControl, true);
+}
+
+OSStatus DeactivateControl(ControlRef inControl)
+{
+	return HIViewSetActivated(inControl, false);
+}
+
+Boolean IsControlActive(ControlRef inControl)
+{
+	return HIViewIsActive(inControl, NULL);
+}
+
+OSStatus HIViewSetDrawingEnabled(HIViewRef inView, Boolean inEnabled)
+{
+	if (!isView(inView))
+		return paramErr;
+	inView->drawingEnabled = inEnabled != 0;
+	return noErr;
+}
+
+Boolean HIViewIsDrawingEnabled(HIViewRef inView)
+{
+	return isView(inView) && inView->drawingEnabled;
+}
+
+OSStatus HIViewSetHilite(HIViewRef inView, HIViewPartCode inHilitePart)
+{
+	if (!isView(inView))
+		return paramErr;
+	if (inView->hilite != inHilitePart)
+	{
+		inView->hilite = inHilitePart;
+		sendNotification(inView, kEventControlHiliteChanged);
+		changed(inView);
+	}
+	return noErr;
+}
+
+#ifndef __LP64__
+void HiliteControl(ControlRef theControl, ControlPartCode hiliteState)
+{
+	HIViewSetHilite(theControl, hiliteState);
+}
+#endif
+
+// The highlight that HiliteControl() or the tracking of a click set: kControlNoPart, a part, kControlInactivePart (255)
+// or kControlDisabledPart (254)
+ControlPartCode GetControlHilite(ControlRef inControl)
+{
+	return isControl(inControl) ? inControl->hilite : kControlNoPart;
+}
+
+OSStatus HIViewSetNeedsDisplay(HIViewRef inView, Boolean inNeedsDisplay)
+{
+	if (!isView(inView))
+		return paramErr;
+	if (inNeedsDisplay)
+		invalidateControl(inView);
+	return noErr;
+}
+
+OSStatus HIViewSetNeedsDisplayInRect(HIViewRef inView, const HIRect* inRect, Boolean inNeedsDisplay)
+{
+	if (!isView(inView) || !inRect)
+		return paramErr;
+	if (inNeedsDisplay && inView->window && inView->visible)
+	{
+		CGRect r = *inRect;
+		CGRect f = windowFrame(inView);
+
+		r.origin.x += f.origin.x - inView->boundsOrigin.x;
+		r.origin.y += f.origin.y - inView->boundsOrigin.y;
+		r = CGRectIntersection(r, f);
+		if (!CGRectIsNull(r))
+			_HIWindowInvalidateRect(inView->window, r);
+	}
+	return noErr;
+}
+
+OSStatus HIViewRender(HIViewRef inView)
+{
+	if (!isView(inView))
+		return paramErr;
+	if (inView->window)
+		_HIWindowRenderNow(inView->window);
+	return noErr;
+}
+
+// ------------------------------------------------------------------------------------------------
+// Values
+// ------------------------------------------------------------------------------------------------
+
+static void valueChanged(ControlRef c)
+{
+	sendNotification(c, kEventControlValueFieldChanged);
+	changed(c);
+}
+
+SInt32 HIViewGetValue(HIViewRef inView)
+{
+	if (isControl(inView))
+		syncRecord(inView);
+	return isControl(inView) ? inView->value : 0;
+}
+
+#ifndef __LP64__
+SInt32 GetControl32BitValue(ControlRef theControl)
+{
+	return HIViewGetValue(theControl);
+}
+#endif
+
+static SInt32 clampValue(ControlRef c, SInt32 v)
+{
+	if (c->max >= c->min)
+		return v < c->min ? c->min : (v > c->max ? c->max : v);
+	return v;
+}
+
+OSStatus HIViewSetValue(HIViewRef inView, SInt32 inValue)
+{
+	if (!isView(inView))
+		return paramErr;
+	syncRecord(inView);
+	inValue = clampValue(inView, inValue);
+	if (inView->value != inValue)
+	{
+		inView->value = inValue;
+		valueChanged(inView);
+	}
+	return noErr;
+}
+
+SInt32 HIViewGetMinimum(HIViewRef inView)
+{
+	if (isView(inView))
+		syncRecord(inView);
+	return isView(inView) ? inView->min : 0;
+}
+
+SInt32 HIViewGetMaximum(HIViewRef inView)
+{
+	if (isView(inView))
+		syncRecord(inView);
+	return isView(inView) ? inView->max : 0;
+}
+
+OSStatus HIViewSetMinimum(HIViewRef inView, SInt32 inValue)
+{
+	if (!isView(inView))
+		return paramErr;
+	if (inView->min == inValue)
+		return noErr;
+	inView->min = inValue;
+	if (inView->value < inValue)
+		inView->value = inValue;
+	valueChanged(inView);
+	return noErr;
+}
+
+OSStatus HIViewSetMaximum(HIViewRef inView, SInt32 inValue)
+{
+	if (!isView(inView))
+		return paramErr;
+	if (inView->max == inValue)
+		return noErr;
+	inView->max = inValue;
+#ifndef __LP64__
+	if (inView->cls == kClassTabs)
+		resizeTabs(inView, inValue);
+#endif
+	if (inView->value > inValue && inValue >= inView->min)
+		inView->value = inValue;
+	valueChanged(inView);
+	return noErr;
+}
+
+SInt16 GetControlValue(ControlRef theControl)
+{
+	return (SInt16) HIViewGetValue(theControl);
+}
+
+void SetControlValue(ControlRef theControl, SInt16 newValue)
+{
+	HIViewSetValue(theControl, newValue);
+}
+
+#ifndef __LP64__
+void SetControl32BitValue(ControlRef theControl, SInt32 newValue)
+{
+	HIViewSetValue(theControl, newValue);
+}
+
+SInt16 GetControlMinimum(ControlRef theControl)
+{
+	return (SInt16) HIViewGetMinimum(theControl);
+}
+
+void SetControlMinimum(ControlRef theControl, SInt16 newMinimum)
+{
+	HIViewSetMinimum(theControl, newMinimum);
+}
+
+SInt16 GetControlMaximum(ControlRef theControl)
+{
+	return (SInt16) HIViewGetMaximum(theControl);
+}
+
+void SetControlMaximum(ControlRef theControl, SInt16 newMaximum)
+{
+	HIViewSetMaximum(theControl, newMaximum);
+}
+
+SInt32 GetControlViewSize(ControlRef theControl)
+{
+	return isControl(theControl) ? theControl->viewSize : 0;
+}
+
+void SetControlViewSize(ControlRef theControl, SInt32 newViewSize)
+{
+	if (isControl(theControl) && theControl->viewSize != newViewSize)
+	{
+		theControl->viewSize = newViewSize;
+		changed(theControl);
+	}
+}
+
+// The variation code of the control's definition function (Control Manager Reference, GetControlVariant)
+SInt16 GetControlVariant(ControlRef theControl)
+{
+	return isControl(theControl) ? theControl->varCode : 0;
+}
+
+SInt32 GetControlReference(ControlRef theControl)
+{
+	if (isControl(theControl))
+		syncRecord(theControl);
+	return isControl(theControl) ? (SInt32) theControl->refCon : 0;
+}
+
+void SetControlReference(ControlRef theControl, SInt32 data)
+{
+	if (isControl(theControl))
+	{
+		syncRecord(theControl);
+		theControl->refCon = data;
+		syncRecord(theControl);
+	}
+}
+
+// Control Manager Reference, GetAuxiliaryControlRecord (also GetAuxCtl): the handle of the control's auxiliary control record, whose
+// acRefCon is the program's. No control here has a color table of its own (there is no SetControlColor), so the
+// answer is FALSE, which is the documented answer for a control whose color table was not changed. The record is made when
+// first asked for (cleared, owned by the control) and stays the same handle until the control is disposed of.
+Boolean GetAuxiliaryControlRecord(ControlRef theControl, AuxCtlHandle* acHndl)
+{
+	if (!acHndl)
+		return false;
+	*acHndl = NULL;
+	if (!isControl(theControl))
+		return false;
+	if (!theControl->auxRecord)
+	{
+		AuxCtlHandle h = (AuxCtlHandle) NewHandleClear(sizeof(AuxCtlRec));
+
+		if (!h)
+			return false;
+		(*h)->acOwner = theControl;
+		theControl->auxRecord = h;
+	}
+	*acHndl = theControl->auxRecord;
+	return false;
+}
+#endif
+
+#ifndef __LP64__
+SInt32 GetControl32BitMinimum(ControlRef theControl)
+{
+	return HIViewGetMinimum(theControl);
+}
+
+void SetControl32BitMinimum(ControlRef theControl, SInt32 newMinimum)
+{
+	HIViewSetMinimum(theControl, newMinimum);
+}
+
+SInt32 GetControl32BitMaximum(ControlRef theControl)
+{
+	return HIViewGetMaximum(theControl);
+}
+
+void SetControl32BitMaximum(ControlRef theControl, SInt32 newMaximum)
+{
+	HIViewSetMaximum(theControl, newMaximum);
+}
+#endif
+
+// ------------------------------------------------------------------------------------------------
+// Title, command, properties, kind
+// ------------------------------------------------------------------------------------------------
+
+void _HIControlSetTextOwner(ControlRef control, const HIControlTextOwner* owner, void* refCon)
+{
+	if (isControl(control))
+	{
+		control->textOwner = owner;
+		control->textOwnerRef = refCon;
+	}
+}
+
+// The text of the control (the caller releases it): the owner's text, or the control's title
+static CFStringRef copyText(ControlRef c)
+{
+	CFStringRef text = c->textOwner && c->textOwner->copyText ? c->textOwner->copyText(c, c->textOwnerRef) : NULL;
+
+	if (text)
+		return text;
+	return CFRetain(c->title ? c->title : CFSTR(""));
+}
+
+OSStatus SetControlTitleWithCFString(ControlRef inControl, CFStringRef inString)
+{
+	if (!isControl(inControl))
+		return paramErr;
+	if (inControl->textOwner && inControl->textOwner->setText)
+	{
+		OSStatus status = inControl->textOwner->setText(inControl, inString ? inString : CFSTR(""), inControl->textOwnerRef);
+
+		if (status == noErr)
+		{
+			sendNotification(inControl, kEventControlTitleChanged);
+			changed(inControl);
+		}
+		return status;
+	}
+
+	CFStringRef copy = inString ? CFStringCreateCopy(NULL, inString) : NULL;
+
+	if (inControl->title)
+		CFRelease(inControl->title);
+	inControl->title = copy;
+	syncRecord(inControl);
+	sendNotification(inControl, kEventControlTitleChanged);
+	changed(inControl);
+	return noErr;
+}
+
+OSStatus CopyControlTitleAsCFString(ControlRef inControl, CFStringRef* outString)
+{
+	if (!isControl(inControl) || !outString)
+		return paramErr;
+	*outString = copyText(inControl);
+	return noErr;
+}
+
+#ifndef __LP64__
+void SetControlTitle(ControlRef theControl, ConstStr255Param title)
+{
+	if (!isControl(theControl))
+		return;
+
+	CFStringRef string = title ? CFStringCreateWithPascalString(NULL, title, kCFStringEncodingMacRoman) : NULL;
+
+	SetControlTitleWithCFString(theControl, string);
+	if (string)
+		CFRelease(string);
+}
+
+void GetControlTitle(ControlRef theControl, Str255 title)
+{
+	title[0] = 0;
+	if (isControl(theControl))
+	{
+		CFStringRef text = copyText(theControl);
+
+		CFStringGetPascalString(text, title, 256, kCFStringEncodingMacRoman);
+		CFRelease(text);
+	}
+}
+#endif
+
+OSStatus SetControlCommandID(ControlRef inControl, UInt32 inCommandID)
+{
+	if (!isControl(inControl))
+		return paramErr;
+	inControl->command = inCommandID;
+	return noErr;
+}
+
+#ifndef __LP64__
+OSStatus GetControlCommandID(ControlRef inControl, UInt32* outCommandID)
+{
+	if (!isControl(inControl) || !outCommandID)
+		return paramErr;
+	*outCommandID = inControl->command;
+	return noErr;
+}
+#endif
+
+OSStatus HIViewSetCommandID(HIViewRef inView, UInt32 inCommandID)
+{
+	return SetControlCommandID(inView, inCommandID);
+}
+
+OSStatus HIViewGetCommandID(HIViewRef inView, UInt32* outCommandID)
+{
+	if (!isView(inView) || !outCommandID)
+		return paramErr;
+	*outCommandID = inView->command;
+	return noErr;
+}
+
+OSStatus SetControlProperty(ControlRef control, OSType creator, OSType tag, ByteCount size, const void* data)
+{
+	if (!isControl(control) || (size && !data))
+		return paramErr;
+
+	struct ControlProperty** p = &control->properties;
+
+	while (*p && ((*p)->creator != creator || (*p)->tag != tag))
+		p = &(*p)->next;
+	if (*p && (*p)->size != size)
+	{
+		struct ControlProperty* old = *p;
+
+		*p = old->next;
+		free(old);
+	}
+	if (!*p)
+	{
+		struct ControlProperty* property = calloc(1, sizeof(*property) + size);
+
+		if (!property)
+			return memFullErr;
+		property->creator = creator;
+		property->tag = tag;
+		property->size = size;
+		property->next = control->properties;
+		control->properties = property;
+		p = &control->properties;
+	}
+	memcpy((*p)->data, data, size);
+	return noErr;
+}
+
+OSStatus GetControlProperty(ControlRef control, OSType creator, OSType tag, ByteCount bufferSize, ByteCount* actualSize, void* buffer)
+{
+	if (!isControl(control))
+		return paramErr;
+	for (struct ControlProperty* p = control->properties; p; p = p->next)
+	{
+		if (p->creator == creator && p->tag == tag)
+		{
+			if (actualSize)
+				*actualSize = p->size;
+			if (bufferSize < p->size)
+				return errDataSizeMismatch;
+			memcpy(buffer, p->data, p->size);
+			return noErr;
+		}
+	}
+	// QUIRK: a property that is not there is errWindowPropertyNotFound, as for windows. Not documented. Evidence:
+	// black-box observation on macOS 10.14.4 i386 (tier 2). Test: test_quirk_control_property_not_found
+	return errWindowPropertyNotFound;
+}
+
+OSStatus RemoveControlProperty(ControlRef control, OSType creator, OSType tag)
+{
+	if (!isControl(control))
+		return paramErr;
+	for (struct ControlProperty** p = &control->properties; *p; p = &(*p)->next)
+	{
+		if ((*p)->creator == creator && (*p)->tag == tag)
+		{
+			struct ControlProperty* old = *p;
+
+			*p = old->next;
+			free(old);
+			return noErr;
+		}
+	}
+	return errWindowPropertyNotFound;
+}
+
+static const struct { int cls; OSType kind; } kKinds[] = {
+	{ kClassRoot, 'root' }, { kClassUserPane, 'upan' }, { kClassPushButton, 'push' }, { kClassCheckBox, 'cbox' },
+	{ kClassRadioButton, 'rdio' }, { kClassBevelButton, 'bevl' }, { kClassSlider, 'sldr' }, { kClassScrollBar, 'sbar' },
+	{ kClassStaticText, 'stxt' }, { kClassGroupBox, 'grpb' }, { kClassSeparator, 'sepa' }, { kClassPopupButton, 'popb' },
+	{ kClassProgressBar, 'prgb' }, { kClassDisclosureTriangle, 'dist' }, { kClassEditText, 'etxt' }, { kClassPicture, 'pict' },
+	{ kClassIcon, 'icon' }, { kClassDataBrowser, 'datb' }, { kClassTabs, 'tabs' }, { kClassLittleArrows, 'larr' }, { kClassChasingArrows, 'carr' },
+	{ kClassPlacard, 'plac' }, { kClassWindowHeader, 'whed' }, { kClassClock, 'clck' }, { kClassImageWell, 'well' },
+	{ kClassRoundButton, 'rndb' }, { kClassListBox, 'lbox' },
+};
+
+OSStatus GetControlKind(ControlRef inControl, ControlKind* outControlKind)
+{
+	if (!isControl(inControl) || !outControlKind)
+		return paramErr;
+	for (size_t i = 0; i < sizeof(kKinds) / sizeof(kKinds[0]); i++)
+	{
+		if (kKinds[i].cls == inControl->cls)
+		{
+			outControlKind->signature = 'appl';
+			outControlKind->kind = inControl->unicodeText ? 'eutx' : kKinds[i].kind;
+#ifndef __LP64__
+			// QUIRK: a control of a toolbox object class has the kind 'base'. Not documented. Evidence: black-box observation on
+			// macOS 10.14.4 i386 (tier 2). Test: test_quirk_object_class_kind in tests/src/carbon_object_class.c
+			if (inControl->objectClass)
+				outControlKind->kind = 'base';
+#endif
+			return noErr;
+		}
+	}
+	return errUnknownControl;
+}
+
+// QUIRK: the feature bits GetControlFeatures() reports for the standard controls are the ones of the system's
+// controls: push button 0x01020250, check box 0x01024240, radio button 0x01024a40, slider and scroll bar 0x00820641,
+// static text 0x00020240, bevel button 0x01020240; a user pane has the features it was made with and data access.
+// Not documented as a list. Evidence: black-box observation on macOS 10.14.4 i386 (tier 2, the probe of the Control
+// Manager, CHECK in test_quirk_control_features of tests/src/carbon_controls.c).
+// Test: test_quirk_control_features
+static UInt32 featuresOf(ControlRef c)
+{
+	switch (c->cls)
+	{
+		case kClassRoot: return kControlSupportsEmbedding;
+		case kClassUserPane: return c->features | kControlSupportsDataAccess;
+		case kClassGroupBox:
+		case kClassTabs:
+		case kClassPlacard:
+		case kClassWindowHeader: return kControlSupportsEmbedding | kControlSupportsDataAccess;
+		case kClassPushButton: return 0x01020250;
+		case kClassBevelButton: return 0x01020240;
+		case kClassPopupButton: return 0x01020240;
+		case kClassCheckBox: return 0x01024240;
+		case kClassRadioButton: return 0x01024a40;
+		case kClassSlider:
+		case kClassScrollBar: return 0x00820641;
+		case kClassStaticText: return 0x00020240;
+		case kClassDataBrowser: return kControlSupportsFocus | kControlSupportsDataAccess;
+		default: return kControlSupportsDataAccess;
+	}
+}
+
+OSStatus GetControlFeatures(ControlRef inControl, UInt32* outFeatures)
+{
+	if (!isControl(inControl) || !outFeatures)
+		return paramErr;
+	*outFeatures = featuresOf(inControl);
+	return noErr;
+}
+
+// ------------------------------------------------------------------------------------------------
+// Keyboard focus
+// ------------------------------------------------------------------------------------------------
+
+#ifndef __LP64__
+// The control that the focus part is set for is asked in a kEventControlSetFocusPart event, which its handlers answer
+// with the part that has the focus now (kControlFocusNoPart: none). A control that does not handle it and supports
+// focus takes the whole control as the part, or the part that was asked for.
+static OSStatus askFocusPart(ControlRef c, ControlPartCode* part)
+{
+	EventRef event;
+	OSStatus status = CreateEvent(NULL, kEventClassControl, kEventControlSetFocusPart, 0, kEventAttributeNone, &event);
+
+	if (status != noErr)
+		return status;
+	SetEventParameter(event, kEventParamDirectObject, typeControlRef, sizeof(c), &c);
+	SetEventParameter(event, kEventParamControlPart, typeControlPartCode, sizeof(*part), part);
+	status = SendEventToEventTargetWithOptions(event, c->target, kEventTargetDontPropagate);
+	if (status == noErr)
+		GetEventParameter(event, kEventParamControlPart, typeControlPartCode, NULL, sizeof(*part), NULL, part);
+	ReleaseEvent(event);
+#ifndef __LP64__
+	// a user pane's focus function takes the request and says which part has the focus now
+	if (status == eventNotHandledErr && c->cls == kClassUserPane && c->paneFocus)
+	{
+		*part = c->paneFocus(c, *part);
+		return noErr;
+	}
+#endif
+	if (status == eventNotHandledErr)
+	{
+		UInt32 features = featuresOf(c);
+
+		if (!(features & kControlSupportsFocus))
+			return errCouldntSetFocus;
+		*part = *part == kControlFocusNoPart ? kControlFocusNoPart : (*part < 0 ? 1 : *part);
+		status = noErr;
+	}
+	return status;
+}
+
+static ControlRef focusRootOf(WindowRef window)
+{
+	return IsValidWindowPtr(window) ? _HIWindowGetRootControl(window) : NULL;
+}
+
+// Takes the focus from the control that has it
+static void dropFocus(ControlRef root)
+{
+	ControlRef old = root->focusControl;
+
+	root->focusControl = NULL;
+	root->focusPart = kControlFocusNoPart;
+	if (isControl(old))
+	{
+		ControlPartCode none = kControlFocusNoPart;
+
+		askFocusPart(old, &none);
+		if (old->window && IsValidWindowPtr(old->window))
+			_HIWindowInvalidateRect(old->window, windowFrame(old));
+	}
+}
+
+OSErr SetKeyboardFocus(WindowRef inWindow, ControlRef inControl, ControlFocusPart inPart)
+{
+	ControlRef root = focusRootOf(inWindow);
+
+	if (!isControl(inControl) || inControl->window != inWindow)
+		return paramErr;
+	if (!root)
+		return errCouldntSetFocus;
+	if (inPart == kControlFocusNoPart)
+	{
+		if (root->focusControl == inControl)
+			dropFocus(root);
+		return noErr;
+	}
+
+	// The control may be hidden or deactivated: the focus is kept by such a control
+	ControlPartCode part = inPart;
+	OSStatus status = askFocusPart(inControl, &part);
+
+	if (status != noErr)
+		return status;
+	if (part == kControlFocusNoPart)
+		return errCouldntSetFocus;
+	if (root->focusControl && root->focusControl != inControl)
+		dropFocus(root);
+	root->focusControl = inControl;
+	root->focusPart = part;
+	_HIWindowInvalidateRect(inWindow, windowFrame(inControl));
+	return noErr;
+}
+
+OSErr GetKeyboardFocus(WindowRef inWindow, ControlRef* outControl)
+{
+	ControlRef root = focusRootOf(inWindow);
+
+	if (!outControl)
+		return paramErr;
+	*outControl = root && isControl(root->focusControl) ? root->focusControl : NULL;
+	return noErr;
+}
+
+OSErr ClearKeyboardFocus(WindowRef inWindow)
+{
+	ControlRef root = focusRootOf(inWindow);
+
+	if (root && root->focusControl)
+		dropFocus(root);
+	return noErr;
+}
+
+static bool canTakeFocus(ControlRef c)
+{
+	return c->visible && c->enabled && c->activated && (featuresOf(c) & kControlSupportsFocus);
+}
+
+// The controls of the window that can take the focus, in the order they were added (an embedder before what it holds)
+static void collectFocusable(ControlRef c, ControlRef** list, size_t* count, size_t* capacity)
+{
+	for (ControlRef child = c->firstChild; child; child = child->next)
+	{
+		if (canTakeFocus(child))
+		{
+			if (*count == *capacity)
+			{
+				*capacity = *capacity ? *capacity * 2 : 16;
+				*list = realloc(*list, *capacity * sizeof(ControlRef));
+			}
+			(*list)[(*count)++] = child;
+		}
+		collectFocusable(child, list, count, capacity);
+	}
+}
+
+// Moves the focus in the direction (kControlFocusNextPart or kControlFocusPrevPart): the control that has it is asked
+// first, as it may have another part to go to; then the next focusable control of the window that takes it, and round
+// at the end of the order. When there is none, the focus is gone.
+static OSErr moveFocus(WindowRef window, ControlPartCode direction)
+{
+	ControlRef root = focusRootOf(window);
+
+	if (!root)
+		return errCouldntSetFocus;
+
+	ControlRef current = isControl(root->focusControl) ? root->focusControl : NULL;
+
+	if (current)
+	{
+		ControlPartCode part = direction;
+
+		if (askFocusPart(current, &part) == noErr && part != kControlFocusNoPart && part != direction)
+		{
+			root->focusPart = part;
+			return noErr;
+		}
+	}
+
+	ControlRef* list = NULL;
+	size_t count = 0, capacity = 0;
+
+	collectFocusable(root, &list, &count, &capacity);
+
+	long index = -1;
+
+	for (size_t i = 0; i < count; i++)
+	{
+		if (list[i] == current)
+			index = (long) i;
+	}
+	dropFocus(root);
+
+	OSErr result = noErr;
+
+	for (size_t tried = 0; tried < count; tried++)
+	{
+		long step = direction == kControlFocusNextPart ? 1 : -1;
+		long from = index < 0 ? (step > 0 ? -1 : (long) count) : index;
+		long at = ((from + step * (long) (tried + 1)) % (long) count + (long) count) % (long) count;
+
+		ControlPartCode part = direction;
+
+		if (askFocusPart(list[at], &part) == noErr && part != kControlFocusNoPart)
+		{
+			root->focusControl = list[at];
+			root->focusPart = part;
+			_HIWindowInvalidateRect(window, windowFrame(list[at]));
+			break;
+		}
+	}
+	free(list);
+	return result;
+}
+
+OSErr AdvanceKeyboardFocus(WindowRef inWindow)
+{
+	return moveFocus(inWindow, kControlFocusNextPart);
+}
+
+OSErr ReverseKeyboardFocus(WindowRef inWindow)
+{
+	return moveFocus(inWindow, kControlFocusPrevPart);
+}
+#endif
+
+// ------------------------------------------------------------------------------------------------
+// The default and cancel buttons of a window
+// ------------------------------------------------------------------------------------------------
+
+#ifndef __LP64__
+// QUIRK: any control can be the default or cancel button, also one of another window; the call does not check it and
+// gives noErr. Evidence: black-box observation on Mac OS X 10.14.4 (i386) (tier 2).
+// Test: tests/src/carbon_window_buttons.c
+static OSStatus setWindowButton(WindowRef window, ControlRef control, bool cancel)
+{
+	if (!IsValidWindowPtr(window))
+		return errInvalidWindowPtr;
+
+	ControlRef root = _HIWindowGetRootControl(window);
+
+	if (!root)
+	{
+		if (!control)
+			return noErr;
+		if (CreateRootControl(window, &root) != noErr)
+			return paramErr;
+	}
+	if (control && !isControl(control))
+		return paramErr;
+	if (cancel)
+		root->cancelButton = control;
+	else if (root->defaultButton != control)
+	{
+		ControlRef old = root->defaultButton;
+
+		root->defaultButton = control;
+		if (IsWindowVisible(window))
+		{
+			if (isControl(old))
+				Draw1Control(old);
+			if (control)
+				Draw1Control(control);
+		}
+	}
+	return noErr;
+}
+
+static OSStatus getWindowButton(WindowRef window, ControlRef* outControl, bool cancel)
+{
+	if (!outControl)
+		return paramErr;
+	*outControl = NULL;
+	if (!IsValidWindowPtr(window))
+		return errInvalidWindowPtr;
+
+	ControlRef root = _HIWindowGetRootControl(window);
+
+	if (root)
+		*outControl = cancel ? root->cancelButton : root->defaultButton;
+	return noErr;
+}
+
+OSStatus SetWindowDefaultButton(WindowRef inWindow, ControlRef inControl)
+{
+	return setWindowButton(inWindow, inControl, false);
+}
+
+OSStatus GetWindowDefaultButton(WindowRef inWindow, ControlRef* outControl)
+{
+	return getWindowButton(inWindow, outControl, false);
+}
+
+OSStatus SetWindowCancelButton(WindowRef inWindow, ControlRef inControl)
+{
+	return setWindowButton(inWindow, inControl, true);
+}
+
+OSStatus GetWindowCancelButton(WindowRef inWindow, ControlRef* outControl)
+{
+	return getWindowButton(inWindow, outControl, true);
+}
+
+static void clickButton(ControlRef button);
+
+// Return and Enter click the default button, Escape and Command-period the cancel button, when the window's handlers
+// did not take the key (the standard window handler calls this). The click shows the button pressed for a moment.
+bool _HIControlsHandleButtonKey(WindowRef window, UInt32 modifiers, char character)
+{
+	ControlRef root = IsValidWindowPtr(window) ? _HIWindowGetRootControl(window) : NULL;
+
+	if (!root)
+		return false;
+
+	bool commandOnly = (modifiers & (cmdKey | optionKey | controlKey)) == cmdKey;
+	ControlRef button = NULL;
+
+	if ((character == '\r' || character == 3) && !(modifiers & (cmdKey | optionKey | controlKey)))
+		button = root->defaultButton;
+	else if ((character == 27 && !(modifiers & (cmdKey | optionKey | controlKey))) || (character == '.' && commandOnly))
+		button = root->cancelButton;
+	if (!isControl(button) || !button->visible || !button->enabled)
+		return false;
+	clickButton(button);
+	return true;
+}
+#endif
+
+// ------------------------------------------------------------------------------------------------
+// Embedding
+// ------------------------------------------------------------------------------------------------
+
+#ifndef __LP64__
+OSStatus EmbedControl(ControlRef inControl, ControlRef inContainer)
+{
+	if (!isControl(inControl) || !isControl(inContainer))
+		return paramErr;
+	if (!canEmbed(inContainer))
+		return errControlIsNotEmbedder;
+
+	// The control stays where it is in the window: its frame is made relative to the container
+	CGRect window = windowFrame(inControl);
+	CGRect container = windowFrame(inContainer);
+	OSStatus status = HIViewAddSubview(inContainer, inControl);
+
+	if (status == noErr)
+	{
+		inControl->frame.origin.x = window.origin.x - container.origin.x + inContainer->boundsOrigin.x;
+		inControl->frame.origin.y = window.origin.y - container.origin.y + inContainer->boundsOrigin.y;
+	}
+	return status;
+}
+#endif
+
+// The view that holds the controls made in a window: the content view of a compositing window, the root otherwise
+static ControlRef embeddingRoot(WindowRef window)
+{
+	ControlRef root = _HIWindowGetRootControl(window);
+
+	if (!root)
+		return NULL;
+	for (ControlRef c = root->firstChild; c; c = c->next)
+	{
+		if (c->id.signature == kHIViewWindowContentID.signature && c->id.id == kHIViewWindowContentID.id)
+			return c;
+	}
+	return root;
+}
+
+#ifndef __LP64__
+// KillControls: disposes of every control that belongs to the window (Inside Macintosh: Macintosh Toolbox Essentials, Control
+// Manager, "KillControls"). The window's controls are the ones in its embedding view and their descendants.
+void KillControls(WindowRef theWindow)
+{
+	ControlRef container = IsValidWindowPtr(theWindow) ? embeddingRoot(theWindow) : NULL;
+
+	while (container && container->lastChild)
+		disposeOne(container->lastChild);
+}
+#endif
+
+#ifndef __LP64__
+OSStatus AutoEmbedControl(ControlRef inControl, WindowRef inWindow)
+{
+	if (!isControl(inControl))
+		return paramErr;
+	if (!IsValidWindowPtr(inWindow))
+		return errInvalidWindowPtr;
+
+	ControlRef container = embeddingRoot(inWindow);
+
+	if (!container)
+		return errNoRootControl;
+
+	// The innermost embedder that holds the control's rectangle
+	CGRect target = windowFrame(inControl);
+
+	for (bool again = true; again;)
+	{
+		again = false;
+		for (ControlRef c = container->lastChild; c; c = c->prev)
+		{
+			if (c != inControl && canEmbed(c) && c->visible && CGRectContainsRect(windowFrame(c), target))
+			{
+				container = c;
+				again = true;
+				break;
+			}
+		}
+	}
+	return EmbedControl(inControl, container);
+}
+#endif
+
+#ifndef __LP64__
+OSStatus CountSubControls(ControlRef inControl, UInt16* outNumChildren)
+{
+	if (!isControl(inControl) || !outNumChildren)
+		return paramErr;
+	if (!canEmbed(inControl))
+		return errControlIsNotEmbedder;
+
+	UInt16 n = 0;
+
+	for (ControlRef c = inControl->firstChild; c; c = c->next)
+		n++;
+	*outNumChildren = n;
+	return noErr;
+}
+#endif
+
+OSStatus GetIndexedSubControl(ControlRef inControl, UInt16 inIndex, ControlRef* outSubControl)
+{
+	if (!isControl(inControl) || !outSubControl)
+		return paramErr;
+	if (!canEmbed(inControl))
+		return errControlIsNotEmbedder;
+
+	// Index 1 is the control in front, as the order of GetIndexedSubControl is of the controls' list
+	UInt16 i = 1;
+
+	for (ControlRef c = inControl->lastChild; c; c = c->prev, i++)
+	{
+		if (i == inIndex)
+		{
+			*outSubControl = c;
+			return noErr;
+		}
+	}
+	// QUIRK: an index with no control is paramErr. Not documented. Evidence: black-box observation on macOS 10.14.4
+	// i386 (tier 2). Test: test_quirk_indexed_subcontrol_out_of_range
+	return paramErr;
+}
+
+OSStatus GetSuperControl(ControlRef inControl, ControlRef* outParent)
+{
+	if (!isControl(inControl) || !outParent)
+		return paramErr;
+	*outParent = inControl->parent;
+	return inControl->parent ? noErr : errControlIsNotEmbedder;
+}
+
+// ------------------------------------------------------------------------------------------------
+// Event targets and events
+// ------------------------------------------------------------------------------------------------
+
+EventTargetRef GetControlEventTarget(ControlRef inControl)
+{
+	return isControl(inControl) ? inControl->target : NULL;
+}
+
+// ------------------------------------------------------------------------------------------------
+// Drawing
+// ------------------------------------------------------------------------------------------------
+
+static bool windowIsActive(ControlRef c)
+{
+	return !c->window || _HIWindowControlsActive(c->window);
+}
+
+// HiliteControl() with kControlInactivePart (255) makes a control inactive, with kControlDisabledPart (254) disabled
+static bool hiliteInactive(ControlRef c)
+{
+	return c->hilite == kControlInactivePart;
+}
+
+static bool hiliteDisabled(ControlRef c)
+{
+	return c->hilite == kControlDisabledPart;
+}
+
+// Whether the controls of the window are drawn in the theme's monochrome form: its port has a depth at which the
+// theme does not draw in color (IsThemeInColor), the port of one bit of a 68k program of the classic launcher
+static bool monochromeOf(ControlRef c)
+{
+#ifndef __LP64__
+	enum { kDeviceIsColorAttribute = 0 };   // gdDevType, the attribute bit of a color device
+	SInt16 depth = c->window ? _HIWindowPortDepth(c->window) : 0;
+	GDHandle device = GetMainDevice();
+
+	return depth > 0 && !IsThemeInColor(depth, device != NULL && TestDeviceAttribute(device, kDeviceIsColorAttribute));
+#else
+	return false;
+#endif
+}
+
+static ThemeDrawState drawStateOf(ControlRef c, bool pressed)
+{
+	bool active = c->activated && windowIsActive(c) && !hiliteInactive(c);
+
+	if (!c->enabled || hiliteDisabled(c))
+		return active ? kThemeStateUnavailable : kThemeStateUnavailableInactive;
+	if (!active)
+		return kThemeStateInactive;
+	return pressed ? kThemeStatePressed : kThemeStateActive;
+}
+
+static CTFontRef copyFont(ControlRef c, CGFloat* sizeOut)
+{
+	CGFloat size = sizeFont(c->size);
+
+	if (c->hasFontStyle && (c->fontStyle.flags & (1 << 1)) && c->fontStyle.size > 0)
+		size = c->fontStyle.size;
+	if (sizeOut)
+		*sizeOut = size;
+
+	CTFontRef font = CTFontCreateUIFontForLanguage(c->size == kControlSizeNormal ? kCTFontUIFontSystem : kCTFontUIFontSmallSystem, size, NULL);
+
+	if (!font)
+		font = CTFontCreateWithName(CFSTR("Helvetica"), size, NULL);
+	return font;
+}
+
+// Draws the string in the rectangle of the flipped context. just: -1 left, 0 center, 1 right.
+// A title in a level of gray (0 black, 1 white); crisp: without antialiasing (the monochrome form)
+// How far outside the label rectangle the title of a push button is still drawn
+static const CGFloat kPushButtonTitleCutOutset = 3;
+
+static void drawStringCut(CGContextRef ctx, CFStringRef string, CGRect rect, int just, ControlRef c, CGFloat level, bool crisp, CGRect cut)
+{
+	if (!string || CFStringGetLength(string) == 0)
+		return;
+
+	CTFontRef font = copyFont(c, NULL);
+	CGColorSpaceRef space = CGColorSpaceCreateDeviceGray();
+	CGFloat comps[2] = { level, 1 };
+	CGColorRef color = CGColorCreate(space, comps);
+	CFStringRef keys[2] = { kCTFontAttributeName, kCTForegroundColorAttributeName };
+	CFTypeRef values[2] = { font, color };
+	CFDictionaryRef attrs = CFDictionaryCreate(NULL, (const void**) keys, (const void**) values, 2, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+	CFAttributedStringRef attributed = CFAttributedStringCreate(NULL, string, attrs);
+	CTLineRef line = CTLineCreateWithAttributedString(attributed);
+	CGFloat ascent, descent, leading;
+	double width = CTLineGetTypographicBounds(line, &ascent, &descent, &leading);
+	CGFloat x = rect.origin.x;
+
+	if (just == 0)
+		x += (rect.size.width - width) / 2;
+	else if (just > 0)
+		x += rect.size.width - width;
+
+	CGFloat baseline = rect.origin.y + (rect.size.height + ascent - descent) / 2;
+
+	CGContextSaveGState(ctx);
+	CGContextClipToRect(ctx, cut);
+	if (crisp)
+		CGContextSetShouldAntialias(ctx, false);
+	CGContextSetTextMatrix(ctx, CGAffineTransformMakeScale(1, -1));
+	CGContextSetTextPosition(ctx, x, baseline);
+	CTLineDraw(line, ctx);
+	CGContextRestoreGState(ctx);
+	CFRelease(line);
+	CFRelease(attributed);
+	CFRelease(attrs);
+	CGColorRelease(color);
+	CGColorSpaceRelease(space);
+	CFRelease(font);
+}
+
+static void drawStringIn(CGContextRef ctx, CFStringRef string, CGRect rect, int just, ControlRef c, CGFloat level, bool crisp)
+{
+	drawStringCut(ctx, string, rect, just, c, level, crisp, rect);
+}
+
+static void drawString(CGContextRef ctx, CFStringRef string, CGRect rect, int just, ControlRef c, bool dim)
+{
+	drawStringIn(ctx, string, rect, just, c, dim ? 0.5 : 0, false);
+}
+
+static CGRect localRect(ControlRef c)
+{
+	return CGRectMake(c->boundsOrigin.x, c->boundsOrigin.y, c->frame.size.width, c->frame.size.height);
+}
+
+static void drawBackgroundOf(ControlRef c, CGContextRef ctx, CGRect rect)
+{
+	CGColorRef color = c->window ? _HIWindowCopyBackgroundColor(c->window) : NULL;
+
+	if (color)
+	{
+		CGContextSetFillColorWithColor(ctx, color);
+		CGContextFillRect(ctx, rect);
+		CGColorRelease(color);
+	}
+}
+
+static bool bevelHasMenu(ControlRef c)
+{
+	return c->cls == kClassBevelButton && c->menu != NULL;
+}
+
+#ifndef __LP64__
+// QuickDraw pictures: the 'PICT' resource GetPicture() reads and DrawPicture() plays into the current port
+void GetPort(GrafPtr* port);
+void SetPort(GrafPtr port);
+RgnHandle NewRgn(void);
+void DisposeRgn(RgnHandle region);
+void ClipRect(const Rect* rect);
+void GetClip(RgnHandle region);
+void SetClip(RgnHandle region);
+
+// The picture of a bevel button (a resource, or a handle the application keeps), drawn at its own size in the middle
+// of the button, into the window's port
+static void drawBevelPictureOf(ControlRef c, CGRect rect, Handle picture)
+{
+	if (!picture || !*picture || _RecordGetMMHandleSize(picture) < 10)
+		return;
+
+	// The picture's frame follows its size field: top, left, bottom and right, big endian
+	const SInt16* frame = (const SInt16*) ((const char*) *picture + 2);
+	int height = (int) (SInt16) CFSwapInt16BigToHost(frame[2]) - (int) (SInt16) CFSwapInt16BigToHost(frame[0]);
+	int width = (int) (SInt16) CFSwapInt16BigToHost(frame[3]) - (int) (SInt16) CFSwapInt16BigToHost(frame[1]);
+	CGRect where = windowFrame(c);
+	Rect dst;
+	GrafPtr saved = NULL, port = (GrafPtr) GetWindowPort(c->window);
+
+	if (width <= 0 || height <= 0 || !port)
+		return;
+	dst.left = (SInt16) (where.origin.x + rect.origin.x + (rect.size.width - width) / 2);
+	dst.top = (SInt16) (where.origin.y + rect.origin.y + (rect.size.height - height) / 2);
+	dst.right = dst.left + width;
+	dst.bottom = dst.top + height;
+	GetPort(&saved);
+	SetPort(port);
+
+	// A picture does not draw outside the button
+	RgnHandle clip = NewRgn();
+	Rect bounds;
+
+	GetClip(clip);
+	bounds.left = (SInt16) where.origin.x;
+	bounds.top = (SInt16) where.origin.y;
+	bounds.right = (SInt16) (where.origin.x + where.size.width);
+	bounds.bottom = (SInt16) (where.origin.y + where.size.height);
+	ClipRect(&bounds);
+	DrawPicture((PicHandle) picture, &dst);
+	SetClip(clip);
+	DisposeRgn(clip);
+	SetPort(saved);
+}
+
+static void drawBevelPicture(ControlRef c, CGRect rect)
+{
+	if (c->content.contentType != kControlContentPictRes)
+	{
+		drawBevelPictureOf(c, rect, c->content.u.picture);
+		return;
+	}
+
+	// a classic program that keeps its resources packed has the picture unpacked (_HISetClassicResourceLoader)
+	Handle checked = _HINewClassicResourceHandle('PICT', c->content.u.resID);
+
+	drawBevelPictureOf(c, rect, checked ? checked : (Handle) GetPicture(c->content.u.resID));
+	if (checked)
+		DisposeHandle(checked);
+}
+#endif
+
+#ifndef __LP64__
+// The icon content of a bevel button (an icon suite, a color icon or an ICON, from a resource or a handle the application keeps),
+// plotted in the middle of the button, into the window port, at its own size (a larger icon is cut off at the button: the
+// button does not scale it, which kControlBevelButtonScaleIconTag asks for). A disabled button shows the disabled form of the
+// icon, a pressed one the selected form.
+static void plotBevelIcon(ControlRef c, const Rect* area, SInt16 transform)
+{
+	CIconHandle color = NULL;
+	Handle plain = NULL;
+	int width = 32, height = 32;
+	Rect dst;
+
+	switch (c->content.contentType)
+	{
+		case kControlContentCIconRes:
+			color = GetCIcon(c->content.u.resID);
+			break;
+		case kControlContentCIconHandle:
+			color = (CIconHandle) c->content.u.cIconHandle;
+			break;
+		case kControlContentICONRes:
+			plain = GetIcon(c->content.u.resID);
+			if (!plain)
+				return;
+			break;
+		default:
+			break;
+	}
+	if ((c->content.contentType == kControlContentCIconRes || c->content.contentType == kControlContentCIconHandle) && (!color || !*color))
+		return;
+	if (color)
+	{
+		width = (*color)->iconPMap.bounds.right - (*color)->iconPMap.bounds.left;
+		height = (*color)->iconPMap.bounds.bottom - (*color)->iconPMap.bounds.top;
+	}
+	dst.left = (SInt16) ((area->left + area->right - width) / 2);
+	dst.top = (SInt16) ((area->top + area->bottom - height) / 2);
+	dst.right = dst.left + width;
+	dst.bottom = dst.top + height;
+	switch (c->content.contentType)
+	{
+		case kControlContentIconSuiteRes:
+			PlotIconID(&dst, kAlignAbsoluteCenter, transform, c->content.u.resID);
+			break;
+		case kControlContentIconSuiteHandle:
+			PlotIconSuite(&dst, kAlignAbsoluteCenter, transform, c->content.u.iconSuite);
+			break;
+		case kControlContentCIconRes:
+		case kControlContentCIconHandle:
+			PlotCIconHandle(&dst, kAlignAbsoluteCenter, transform, color);
+			break;
+		case kControlContentICONRes:
+			PlotIcon(&dst, plain);
+			break;
+		default:
+			break;
+	}
+	if (c->content.contentType == kControlContentCIconRes)
+		DisposeCIcon(color);
+}
+
+static void drawBevelIcon(ControlRef c, CGRect rect, bool dim, bool pressed)
+{
+	GrafPtr port = (GrafPtr) GetWindowPort(c->window), saved = NULL;
+	CGRect where = windowFrame(c);
+	CGRect inner = CGRectOffset(rect, where.origin.x, where.origin.y);
+	Rect area, bounds;
+	SInt16 transform = (dim ? kTransformDisabled : kTransformNone) | (pressed ? kTransformSelected : kTransformNone);
+
+	if (!port || inner.size.width < 1 || inner.size.height < 1)
+		return;
+	area.left = (SInt16) inner.origin.x;
+	area.top = (SInt16) inner.origin.y;
+	area.right = (SInt16) (inner.origin.x + inner.size.width);
+	area.bottom = (SInt16) (inner.origin.y + inner.size.height);
+	GetPort(&saved);
+	SetPort(port);
+
+	// an icon does not draw outside the inside of the button
+	RgnHandle clip = NewRgn();
+
+	GetClip(clip);
+	bounds = area;
+	ClipRect(&bounds);
+	plotBevelIcon(c, &area, transform);
+	SetClip(clip);
+	DisposeRgn(clip);
+	SetPort(saved);
+}
+
+// The small icon of a tab (the icon suite resources of that number), plotted into the window port
+static void drawTabIcon(ControlRef c, CGRect rect, SInt16 resID, bool dim)
+{
+	if (!c->window)
+		return;
+
+	GrafPtr port = (GrafPtr) GetWindowPort(c->window), saved = NULL;
+	CGRect where = windowFrame(c);
+	Rect area;
+
+	if (!port)
+		return;
+	area.left = (SInt16) (rect.origin.x + where.origin.x);
+	area.top = (SInt16) (rect.origin.y + where.origin.y);
+	area.right = (SInt16) (area.left + rect.size.width);
+	area.bottom = (SInt16) (area.top + rect.size.height);
+	GetPort(&saved);
+	SetPort(port);
+	PlotIconID(&area, kAlignAbsoluteCenter, dim ? kTransformDisabled : kTransformNone, resID);
+	SetPort(saved);
+}
+#endif
+
+static void drawBevelContent(ControlRef c, CGContextRef ctx, CGRect rect, bool dim)
+{
+	if (c->content.contentType == kControlContentCGImageRef && c->content.u.imageRef)
+	{
+		CGImageRef image = c->content.u.imageRef;
+		CGFloat w = CGImageGetWidth(image), h = CGImageGetHeight(image);
+		CGRect to = CGRectMake(rect.origin.x + (rect.size.width - w) / 2, rect.origin.y + (rect.size.height - h) / 2, w, h);
+
+		CGContextSaveGState(ctx);
+		CGContextTranslateCTM(ctx, 0, to.origin.y * 2 + h);
+		CGContextScaleCTM(ctx, 1, -1);
+		CGContextDrawImage(ctx, to, image);
+		CGContextRestoreGState(ctx);
+	}
+#ifndef __LP64__
+	else if (c->window && (c->content.contentType == kControlContentPictRes || c->content.contentType == kControlContentPictHandle))
+		drawBevelPicture(c, rect);
+	else if (c->window && (c->content.contentType == kControlContentIconSuiteRes || c->content.contentType == kControlContentIconSuiteHandle ||
+		c->content.contentType == kControlContentCIconRes || c->content.contentType == kControlContentCIconHandle ||
+		c->content.contentType == kControlContentICONRes))
+		drawBevelIcon(c, rect, dim, c->hilite != 0 && c->hilite != kControlInactivePart && c->hilite != kControlDisabledPart);
+#endif
+	if (c->title)
+		drawString(ctx, c->title, rect, 0, c, dim);
+}
+
+#ifndef __LP64__
+extern Boolean _QDIsClassicEnvironment(void);
+#endif
+
+// Where the title of a classic program's push button may be drawn: the whole of the control's rectangle, which is what bounds a
+// control's drawing (Inside Macintosh: Macintosh Toolbox Essentials, Control Manager). Such a program's buttons are sized for the
+// 12-point system font of the classic system, and the title of ours is wider, so the theme's narrower label rectangle would cut it.
+static bool classicTitleCut(ControlRef c, CGRect* cut)
+{
+#ifndef __LP64__
+	if (c->cls == kClassPushButton && _QDIsClassicEnvironment())
+	{
+		*cut = localRect(c);
+		return true;
+	}
+#endif
+	return false;
+}
+
+static void drawButtonLike(ControlRef c, CGContextRef ctx)
+{
+	CGRect bounds = localRect(c);
+	bool pressed = c->hilite != 0 && c->hilite != kControlInactivePart && c->hilite != kControlDisabledPart;
+	HIThemeButtonDrawInfo info;
+	HIRect label = bounds;
+	bool dim = !c->enabled;
+	// A pop-up control with a title and a title width draws the title as a label at the left (Macintosh Toolbox Essentials, pop-up
+	// menu control; Control Manager, CreatePopupButtonControl) and the box, in the rest of the width, shows the current item
+	HIRect titleRect = CGRectZero;
+	bool titled = c->cls == kClassPopupButton && c->menu && c->title && CFStringGetLength(c->title) > 0 && c->popupTitleWidth > 0;
+	int titleJust = c->popupTitleJust == 1 ? 0 : (c->popupTitleJust == -1 ? 1 : -1);
+	// A pop-up control without a label (an empty title, or a title width of 0 that leaves the title no room) shows the current item in its
+	// box like any other: the title is not the item's text
+	bool popupShowsItem = c->cls == kClassPopupButton && c->menu && !titled;
+
+	if (titled)
+	{
+		CGFloat width = c->popupTitleWidth < bounds.size.width ? c->popupTitleWidth : bounds.size.width;
+
+		titleRect = CGRectMake(bounds.origin.x, bounds.origin.y, width, bounds.size.height);
+		bounds.origin.x += width;
+		bounds.size.width -= width;
+		label = bounds;
+	}
+
+	memset(&info, 0, sizeof(info));
+	info.version = 0;
+	info.state = drawStateOf(c, pressed);
+	info.value = c->value == 0 ? kThemeButtonOff : (c->value == 2 && (c->cls == kClassCheckBox || c->cls == kClassRadioButton) ? kThemeButtonMixed : kThemeButtonOn);
+	info.adornment = kThemeAdornmentNone;
+
+	switch (c->cls)
+	{
+		case kClassPushButton:
+		{
+			ControlRef root = c->window ? _HIWindowGetRootControl(c->window) : NULL;
+
+			info.kind = c->size == kControlSizeSmall ? kThemePushButtonSmall : kThemePushButton;
+#ifndef __LP64__
+			// The window's default button has the default look in a program that is not a classic one (which outlines it)
+			if (root && root->defaultButton == c && !_HIDialogsClassicProgram())
+				info.adornment = kThemeAdornmentDefault;
+#endif
+			break;
+		}
+		case kClassCheckBox:
+			info.kind = kThemeCheckBox;
+			break;
+		case kClassRadioButton:
+			info.kind = kThemeRadioButton;
+			break;
+		case kClassDisclosureTriangle:
+			info.kind = kThemeDisclosureTriangle;
+			info.value = c->value ? kThemeDisclosureDown : (c->leftFacing ? kThemeDisclosureLeft : kThemeDisclosureRight);
+			break;
+		case kClassPopupButton:
+			info.kind = kThemePopupButton;
+			break;
+		default:
+			if (c->rounded)
+				info.kind = kThemeRoundedBevelButton;
+			else if (c->bevelThickness == 1 || bounds.size.height <= 16)
+				info.kind = kThemeBevelButtonSmall;
+			else if (c->bevelThickness == 3)
+				info.kind = kThemeBevelButtonLarge;
+			else
+				info.kind = kThemeBevelButton;
+			// A bevel button is on while its value is, when it toggles or sticks; with a menu the value is the menu's
+			if (!(c->behavior & (kControlBehaviorToggles | kControlBehaviorSticky)) || c->menu)
+				info.value = kThemeButtonOff;
+			break;
+	}
+	if (c->cls == kClassBevelButton && (c->behavior & (kControlBehaviorToggles | kControlBehaviorSticky)) && c->value && info.state == kThemeStateActive)
+		info.state = kThemeStatePressed;
+	if (c->cls == kClassPopupButton || c->cls == kClassBevelButton)
+	{
+		if (c->cls == kClassPopupButton)
+			info.adornment = kThemeAdornmentNone;
+	}
+	if (monochromeOf(c) && _HIThemeDrawMonochromeButton(&bounds, &info, ctx, &label) == noErr)
+	{
+		// The title in black (white in a pressed push button), dimmed with the whole control when it is inactive or disabled
+		CFStringRef title = titled || popupShowsItem ? NULL : c->title, text = NULL;
+
+		if (titled)
+			drawStringIn(ctx, c->title, titleRect, titleJust, c, 0, true);
+		if (c->cls == kClassPopupButton && !title && c->menu && c->value > 0 && c->value <= (SInt32) CountMenuItems(c->menu))
+		{
+			CopyMenuItemTextAsCFString(c->menu, (MenuItemIndex) c->value, &text);
+			title = text;
+		}
+		CGRect cut = label;
+
+		classicTitleCut(c, &cut);
+		drawStringCut(ctx, title, label, c->cls == kClassPushButton ? 0 : -1, c, c->cls == kClassPushButton && pressed ? 1 : 0, true, cut);
+		if (text)
+			CFRelease(text);
+		if (!c->enabled || hiliteInactive(c) || hiliteDisabled(c))
+		{
+			CGRect whole = localRect(c);
+
+			_HIThemeDimMonochrome(ctx, &whole);
+		}
+		return;
+	}
+	HIThemeDrawButton(&bounds, &info, ctx, kHIThemeOrientationNormal, &label);
+
+	if (c->cls == kClassDisclosureTriangle)
+	{
+		if (c->drawTitle)
+			drawString(ctx, c->title, label, -1, c, dim);
+		return;
+	}
+	if (c->cls == kClassCheckBox || c->cls == kClassRadioButton || c->cls == kClassPushButton || c->cls == kClassPopupButton)
+	{
+		CFStringRef title = titled || popupShowsItem ? NULL : c->title;
+
+		if (titled)
+			drawString(ctx, c->title, titleRect, titleJust, c, dim);
+
+		if (c->cls == kClassPopupButton && c->menu)
+		{
+			// The title of a pop-up button is its current item
+			if (!title && c->value > 0 && c->value <= (SInt32) CountMenuItems(c->menu))
+			{
+				CFStringRef text = NULL;
+
+				CopyMenuItemTextAsCFString(c->menu, (MenuItemIndex) c->value, &text);
+				drawString(ctx, text, label, c->cls == kClassPopupButton ? -1 : 0, c, dim);
+				if (text)
+					CFRelease(text);
+				return;
+			}
+		}
+		if (c->cls == kClassPushButton)
+		{
+			// QUIRK: the title of a push button is centred in the label rectangle of the theme but cut 3 points outside it on each side, so that
+			// "Cancel" shows whole in the 60 point button of a dialog item list, whose label rectangle is 36 points wide. Not documented.
+			// Evidence: black-box observation on macOS 26.7.3 (tier 2): a 20 point high button of any width with a title too long for it shows
+			// ink from 9 points inside its left edge to 10 inside its right edge, where HIThemeGetButtonContentBounds gives 12 and 12 (14 and
+			// 11/12 at a height of 21 and 22). Test: test_quirk_push_button_title_cut_outset (tests/src/hitoolbox_push_button_title.c)
+			// white on the blue of an active or pressed default button, as in AppKit
+			bool white = info.adornment == kThemeAdornmentDefault && (info.state == kThemeStateActive || info.state == kThemeStatePressed);
+
+			CGRect cut = CGRectInset(label, -kPushButtonTitleCutOutset, 0);
+
+			classicTitleCut(c, &cut);
+			drawStringCut(ctx, title, label, 0, c, white ? 1 : (dim ? 0.5 : 0), false, cut);
+		}
+		else
+			drawString(ctx, title, label, (c->cls == kClassCheckBox || c->cls == kClassRadioButton) ? -1 : (c->cls == kClassPopupButton ? -1 : 0), c, dim);
+	}
+	else
+	{
+		drawBevelContent(c, ctx, CGRectInset(bounds, 3, 2), dim);
+		if (bevelHasMenu(c))
+		{
+			HIThemePopupArrowDrawInfo arrow = { 0, info.state, kThemeArrowDown, kThemeArrow5pt };
+			HIRect arrowRect;
+
+			if (c->menuPlacement == kControlBevelButtonMenuOnRight)
+				arrowRect = CGRectMake(bounds.origin.x + bounds.size.width - 12, bounds.origin.y + (bounds.size.height - 6) / 2, 8, 6);
+			else
+				arrowRect = CGRectMake(bounds.origin.x + (bounds.size.width - 8) / 2, bounds.origin.y + bounds.size.height - 8, 8, 6);
+			if (c->menuPlacement == kControlBevelButtonMenuOnRight)
+				arrow.orientation = kThemeArrowRight;
+			HIThemeDrawPopupArrow(&arrowRect, &arrow, ctx, kHIThemeOrientationNormal);
+		}
+	}
+}
+
+static void trackInfoOf(ControlRef c, HIThemeTrackDrawInfo* info)
+{
+	CGRect bounds = localRect(c);
+	bool horizontal = c->cls == kClassScrollBar ? bounds.size.width >= bounds.size.height : c->horizontal;
+
+	memset(info, 0, sizeof(*info));
+	info->version = 0;
+	info->bounds = CGRectMake(0, 0, bounds.size.width, bounds.size.height);
+	info->min = c->min;
+	info->max = c->max;
+	info->value = c->value;
+	info->attributes = (horizontal ? kThemeTrackHorizontal : 0) | kThemeTrackShowThumb;
+	bool active = c->activated && windowIsActive(c) && !hiliteInactive(c);
+	bool mono = c->cls == kClassScrollBar && monochromeOf(c);
+
+	if (!c->enabled || hiliteDisabled(c))
+		info->enableState = kThemeTrackDisabled;
+	else if (!active)
+		info->enableState = kThemeTrackInactive;
+	else if (c->cls == kClassScrollBar && c->max <= c->min)
+		info->enableState = kThemeTrackNothingToScroll;
+	else
+		info->enableState = kThemeTrackActive;
+
+	if (c->cls == kClassScrollBar)
+	{
+		CGFloat thickness = horizontal ? bounds.size.height : bounds.size.width;
+
+		info->kind = thickness <= 12 ? kThemeScrollBarSmall : kThemeScrollBarMedium;
+		// The arrows of a scroll bar are hidden unless the control asks for them (kControlScrollBarShowsArrowsTag); the
+		// scroll bar of the monochrome form always has them, as the Control Manager's scroll bars had before that tag
+		if (mono)
+			info->kind = kHIThemeMonochromeScrollBar;
+		else if (!c->showsArrows)
+			info->attributes |= kThemeTrackNoScrollBarArrows;
+		info->trackInfo.scrollbar.viewsize = c->viewSize;
+		switch (c->hilite)
+		{
+			case kControlUpButtonPart: info->trackInfo.scrollbar.pressState = kThemeLeftOutsideArrowPressed; break;
+			case kControlDownButtonPart: info->trackInfo.scrollbar.pressState = kThemeRightOutsideArrowPressed; break;
+			case kControlPageUpPart: info->trackInfo.scrollbar.pressState = kThemeLeftTrackPressed; break;
+			case kControlPageDownPart: info->trackInfo.scrollbar.pressState = kThemeRightTrackPressed; break;
+			case kControlIndicatorPart: info->trackInfo.scrollbar.pressState = kThemeThumbPressed; break;
+			default: break;
+		}
+	}
+	else if (c->cls == kClassSlider)
+	{
+		CGFloat thickness = horizontal ? bounds.size.height : bounds.size.width;
+
+		info->kind = thickness <= 16 ? kThemeSliderSmall : kThemeSliderMedium;
+		info->trackInfo.slider.thumbDir = c->ticks ? kThemeThumbDownward : kThemeThumbPlain;
+		if (c->hilite == kControlIndicatorPart)
+			info->trackInfo.slider.pressState = kThemeThumbPressed;
+	}
+	else
+	{
+		info->kind = bounds.size.height <= 10 ? kThemeProgressBarMini : kThemeProgressBarMedium;
+		if (c->indeterminate)
+			info->kind = kThemeIndeterminateBarMedium;
+	}
+}
+
+#ifndef __LP64__
+// ------------------------------------------------------------------------------------------------
+// Tabs, arrows, placards, headers, clocks, wells, round buttons and list boxes: drawing and hit testing
+// ------------------------------------------------------------------------------------------------
+
+static CGFloat textWidth(ControlRef c, CFStringRef string)
+{
+	if (!string || CFStringGetLength(string) == 0)
+		return 0;
+
+	CTFontRef font = copyFont(c, NULL);
+	const void* keys[] = { kCTFontAttributeName };
+	const void* values[] = { font };
+	CFDictionaryRef attributes = CFDictionaryCreate(NULL, keys, values, 1, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+	CFAttributedStringRef attributed = CFAttributedStringCreate(NULL, string, attributes);
+	CTLineRef line = CTLineCreateWithAttributedString(attributed);
+	CGFloat width = CTLineGetTypographicBounds(line, NULL, NULL, NULL);
+
+	CFRelease(line);
+	CFRelease(attributed);
+	CFRelease(attributes);
+	CFRelease(font);
+	return ceil(width);
+}
+
+static CGFloat tabThickness(ControlRef c)
+{
+	return c->size == kControlSizeSmall ? 18 : 22;
+}
+
+// The side of a tab's icon and the space between the icon and the name
+static const CGFloat kTabIcon = 16, kTabIconGap = 4;
+
+static CGFloat tabIconLength(ControlRef c, SInt32 index)
+{
+#ifndef __LP64__
+	if (c->tabs[index].iconSuiteID)
+		return kTabIcon + (textWidth(c, c->tabs[index].name) > 0 ? kTabIconGap : 0);
+#endif
+	return 0;
+}
+
+static CGFloat tabLength(ControlRef c, SInt32 index)
+{
+	CGFloat length = textWidth(c, c->tabs[index].name) + tabIconLength(c, index) + 24;
+
+	return length < 40 ? 40 : length;
+}
+
+// The rectangle of a tab (index from 0) in the control: the tabs are centred along their side of the pane
+static CGRect tabRect(ControlRef c, SInt32 index)
+{
+	CGRect bounds = localRect(c);
+	CGFloat thickness = tabThickness(c), total = 0, before = 0;
+	bool vertical = c->tabDirection == kThemeTabEast || c->tabDirection == kThemeTabWest;
+
+	for (SInt32 i = 0; i < c->tabCount; i++)
+	{
+		if (i < index)
+			before += tabLength(c, i);
+		total += tabLength(c, i);
+	}
+
+	CGFloat room = vertical ? bounds.size.height : bounds.size.width;
+	CGFloat start = (total < room ? floor((room - total) / 2) : 0) + before;
+	CGFloat length = tabLength(c, index);
+
+	switch (c->tabDirection)
+	{
+		case kThemeTabSouth:
+			return CGRectMake(bounds.origin.x + start, bounds.origin.y + bounds.size.height - thickness, length, thickness);
+		case kThemeTabEast:
+			return CGRectMake(bounds.origin.x + bounds.size.width - thickness, bounds.origin.y + start, thickness, length);
+		case kThemeTabWest:
+			return CGRectMake(bounds.origin.x, bounds.origin.y + start, thickness, length);
+		default:
+			return CGRectMake(bounds.origin.x + start, bounds.origin.y, length, thickness);
+	}
+}
+
+static CGRect tabPaneRect(ControlRef c)
+{
+	CGRect r = localRect(c);
+	CGFloat cut = tabThickness(c) - 1;
+
+	switch (c->tabDirection)
+	{
+		case kThemeTabSouth:
+			r.size.height -= cut;
+			break;
+		case kThemeTabEast:
+			r.size.width -= cut;
+			break;
+		case kThemeTabWest:
+			r.origin.x += cut;
+			r.size.width -= cut;
+			break;
+		default:
+			r.origin.y += cut;
+			r.size.height -= cut;
+			break;
+	}
+	return r;
+}
+
+// The part code of a tab is its number; a disabled tab and the pane are no part
+static ControlPartCode tabPartAt(ControlRef c, CGPoint local)
+{
+	for (SInt32 i = 0; i < c->tabCount; i++)
+	{
+		if (CGRectContainsPoint(tabRect(c, i), local))
+			return c->tabs[i].enabled ? (ControlPartCode) (i + 1) : kControlNoPart;
+	}
+	return kControlNoPart;
+}
+
+static void drawTabs(ControlRef c, CGContextRef ctx)
+{
+	CGRect pane = tabPaneRect(c);
+	HIThemeTabPaneDrawInfo paneInfo = { 1, drawStateOf(c, false), c->tabDirection,
+		c->size == kControlSizeSmall ? kHIThemeTabSizeSmall : kHIThemeTabSizeNormal, kHIThemeTabKindNormal, kHIThemeTabPaneAdornmentNormal };
+
+	HIThemeDrawTabPane(&pane, &paneInfo, ctx, kHIThemeOrientationNormal);
+	for (SInt32 i = 0; i < c->tabCount; i++)
+	{
+		CGRect r = tabRect(c, i);
+		HIThemeTabDrawInfo info;
+		bool front = c->value == i + 1;
+		bool active = c->activated && windowIsActive(c) && !hiliteInactive(c);
+		bool usable = c->enabled && !hiliteDisabled(c) && c->tabs[i].enabled;
+
+		memset(&info, 0, sizeof(info));
+		info.version = 1;
+		info.direction = c->tabDirection;
+		info.size = paneInfo.size;
+		info.position = c->tabCount == 1 ? kHIThemeTabPositionOnly :
+			(i == 0 ? kHIThemeTabPositionFirst : (i == c->tabCount - 1 ? kHIThemeTabPositionLast : kHIThemeTabPositionMiddle));
+		if (front)
+			info.style = !usable ? kThemeTabFrontUnavailable : (active ? kThemeTabFront : kThemeTabFrontInactive);
+		else
+			info.style = !usable ? kThemeTabNonFrontUnavailable :
+				(!active ? kThemeTabNonFrontInactive : (c->hilite == i + 1 ? kThemeTabNonFrontPressed : kThemeTabNonFront));
+		HIThemeDrawTab(&r, &info, ctx, kHIThemeOrientationNormal, NULL);
+
+		CGRect label = r;
+		CGFloat icon = tabIconLength(c, i);
+
+		if (icon > 0)
+		{
+			// The icon and the name are centered together: on a side tab the icon comes first in reading direction
+			bool side = c->tabDirection == kThemeTabEast || c->tabDirection == kThemeTabWest;
+			CGFloat along = side ? r.size.height : r.size.width;
+			CGFloat start = floor((along - icon - textWidth(c, c->tabs[i].name)) / 2);
+			CGRect where = CGRectMake(r.origin.x + start, floor(CGRectGetMidY(r) - kTabIcon / 2), kTabIcon, kTabIcon);
+
+			if (start < 0)
+				start = 0;
+			if (side)
+			{
+				where.origin.x = floor(CGRectGetMidX(r) - kTabIcon / 2);
+				where.origin.y = c->tabDirection == kThemeTabWest ? CGRectGetMaxY(r) - start - kTabIcon : r.origin.y + start;
+				label.size.height -= icon;
+				if (c->tabDirection == kThemeTabEast)
+					label.origin.y += icon;
+			}
+			else
+			{
+				where.origin.x = r.origin.x + start;
+				label.origin.x += icon;
+				label.size.width -= icon;
+			}
+#ifndef __LP64__
+			drawTabIcon(c, where, c->tabs[i].iconSuiteID, !usable);
+#endif
+		}
+
+		if (c->tabDirection == kThemeTabEast || c->tabDirection == kThemeTabWest)
+		{
+			CGContextSaveGState(ctx);
+			CGContextTranslateCTM(ctx, CGRectGetMidX(label), CGRectGetMidY(label));
+			CGContextRotateCTM(ctx, c->tabDirection == kThemeTabWest ? -M_PI_2 : M_PI_2);
+			drawString(ctx, c->tabs[i].name, CGRectMake(-label.size.height / 2, -label.size.width / 2, label.size.height, label.size.width), 0, c, !usable);
+			CGContextRestoreGState(ctx);
+		}
+		else
+			drawString(ctx, c->tabs[i].name, label, 0, c, !usable);
+	}
+}
+
+static void fillTriangle(CGContextRef ctx, CGRect r, bool up, CGFloat level)
+{
+	CGFloat x = CGRectGetMidX(r), y = CGRectGetMidY(r);
+	CGFloat w = floor(r.size.width / 2) - 2, h = w * 0.8;
+
+	if (w < 2)
+		w = 2, h = 2;
+	CGContextSetRGBFillColor(ctx, level, level, level, 1);
+	CGContextBeginPath(ctx);
+	CGContextMoveToPoint(ctx, x, y + (up ? -h / 2 : h / 2));
+	CGContextAddLineToPoint(ctx, x - w, y + (up ? h / 2 : -h / 2));
+	CGContextAddLineToPoint(ctx, x + w, y + (up ? h / 2 : -h / 2));
+	CGContextClosePath(ctx);
+	CGContextFillPath(ctx);
+}
+
+static void drawLittleArrows(ControlRef c, CGContextRef ctx)
+{
+	CGRect bounds = localRect(c);
+	CGRect halves[2];
+	const ControlPartCode parts[2] = { kControlUpButtonPart, kControlDownButtonPart };
+	bool usable = c->enabled && !hiliteDisabled(c);
+
+	CGRectDivide(bounds, &halves[0], &halves[1], floor(bounds.size.height / 2), CGRectMinYEdge);
+	drawBackgroundOf(c, ctx, bounds);
+	for (int i = 0; i < 2; i++)
+	{
+		CGFloat fill = c->hilite == parts[i] ? 0.75 : 0.95;
+
+		CGContextSetRGBFillColor(ctx, fill, fill, fill, 1);
+		CGContextFillRect(ctx, halves[i]);
+		CGContextSetRGBStrokeColor(ctx, 0.55, 0.55, 0.55, 1);
+		CGContextStrokeRect(ctx, CGRectInset(halves[i], 0.5, 0.5));
+		fillTriangle(ctx, halves[i], i == 0, usable ? 0.15 : 0.6);
+	}
+}
+
+// The text of a clock, in the formats of the user
+static CFStringRef copyClockText(ControlRef c)
+{
+	LongDateTime time = c->clockTime;
+	Str255 text;
+
+	switch (c->clockType)
+	{
+		case kControlClockTypeMonthDayYear:
+			LongDateString(&time, shortDate, text, NULL);
+			break;
+		case kControlClockTypeMonthYear:
+		{
+			LongDateRec date;
+
+			LongSecondsToDate(&time, &date);
+			return CFStringCreateWithFormat(NULL, NULL, CFSTR("%d/%d"), date.ld.month, date.ld.year);
+		}
+		default:
+			LongTimeString(&time, c->clockType == kControlClockTypeHourMinuteSecond, text, NULL);
+			break;
+	}
+	return CFStringCreateWithPascalString(NULL, text, kCFStringEncodingMacRoman);
+}
+
+static void drawExtra(ControlRef c, CGContextRef ctx)
+{
+	CGRect bounds = localRect(c);
+
+	switch (c->cls)
+	{
+		case kClassTabs:
+			drawTabs(c, ctx);
+			break;
+		case kClassLittleArrows:
+			drawLittleArrows(c, ctx);
+			break;
+		case kClassChasingArrows:
+		{
+			HIThemeChasingArrowsDrawInfo info = { 0, drawStateOf(c, false), c->animationIndex };
+
+			// the spokes are translucent: what the last step drew is erased
+			drawBackgroundOf(c, ctx, bounds);
+			HIThemeDrawChasingArrows(&bounds, &info, ctx, kHIThemeOrientationNormal);
+			break;
+		}
+		case kClassPlacard:
+		{
+			HIThemePlacardDrawInfo info = { 0, drawStateOf(c, false) };
+
+			HIThemeDrawPlacard(&bounds, &info, ctx, kHIThemeOrientationNormal);
+			break;
+		}
+		case kClassWindowHeader:
+		{
+			HIThemeHeaderDrawInfo info = { 0, drawStateOf(c, false), c->listHeader ? kHIThemeHeaderKindList : kHIThemeHeaderKindWindow };
+
+			HIThemeDrawHeader(&bounds, &info, ctx, kHIThemeOrientationNormal);
+			break;
+		}
+		case kClassClock:
+		{
+			CFStringRef text = copyClockText(c);
+
+			drawBackgroundOf(c, ctx, bounds);
+			if (text)
+			{
+				drawString(ctx, text, bounds, 0, c, !c->enabled);
+				CFRelease(text);
+			}
+			break;
+		}
+		case kClassImageWell:
+			CGContextSetRGBFillColor(ctx, 1, 1, 1, 1);
+			CGContextFillRect(ctx, bounds);
+			CGContextSetRGBStrokeColor(ctx, 0.45, 0.45, 0.45, 1);
+			CGContextStrokeRect(ctx, CGRectInset(bounds, 0.5, 0.5));
+			drawBevelContent(c, ctx, CGRectInset(bounds, 3, 3), !c->enabled);
+			break;
+		case kClassRoundButton:
+		{
+			CGRect circle = CGRectInset(bounds, 0.5, 0.5);
+			bool pressed = c->hilite == kControlButtonPart;
+			CGFloat fill = pressed ? 0.75 : 0.93;
+
+			drawBackgroundOf(c, ctx, bounds);
+			CGContextSetRGBFillColor(ctx, fill, fill, fill, 1);
+			CGContextFillEllipseInRect(ctx, circle);
+			CGContextSetRGBStrokeColor(ctx, 0.5, 0.5, 0.5, 1);
+			CGContextStrokeEllipseInRect(ctx, circle);
+			drawBevelContent(c, ctx, CGRectInset(bounds, 3, 3), !c->enabled);
+			break;
+		}
+		case kClassListBox:
+		{
+			CGContextSetRGBFillColor(ctx, 1, 1, 1, 1);
+			CGContextFillRect(ctx, bounds);
+			CGContextSetRGBStrokeColor(ctx, 0.45, 0.45, 0.45, 1);
+			CGContextStrokeRect(ctx, CGRectInset(bounds, 0.5, 0.5));
+			// The List Manager draws the cells into the window's port; the scroll bars are subviews and draw themselves
+			if (c->list && c->window)
+			{
+				RgnHandle view = NewRgn();
+
+				RectRgn(view, &(*c->list)->rView);
+				LUpdate(view, c->list);
+				DisposeRgn(view);
+			}
+			break;
+		}
+		default:
+			break;
+	}
+}
+
+static ControlPartCode hitTestExtra(ControlRef c, CGPoint local)
+{
+	CGRect bounds = localRect(c);
+
+	switch (c->cls)
+	{
+		case kClassTabs:
+			return tabPartAt(c, local);
+		case kClassLittleArrows:
+			return local.y < bounds.origin.y + floor(bounds.size.height / 2) ? kControlUpButtonPart : kControlDownButtonPart;
+		case kClassImageWell:
+		case kClassRoundButton:
+			return kControlButtonPart;
+		case kClassListBox:
+			return kControlListBoxPart;
+		case kClassClock:
+		case kClassPlacard:
+		case kClassWindowHeader:
+		case kClassChasingArrows:
+		default:
+			return kControlNoPart;
+	}
+}
+#endif
+
+static OSStatus defaultDraw(ControlRef c, CGContextRef ctx)
+{
+	CGRect bounds = localRect(c);
+
+	switch (c->cls)
+	{
+		case kClassRoot:
+			drawBackgroundOf(c, ctx, bounds);
+			break;
+#ifndef __LP64__
+		case kClassCustom:
+			drawCustom(c);
+			break;
+		case kClassUserPane:
+			drawUserPane(c);
+			break;
+#endif
+		case kClassPushButton:
+		case kClassCheckBox:
+		case kClassRadioButton:
+		case kClassBevelButton:
+		case kClassPopupButton:
+		case kClassDisclosureTriangle:
+			drawButtonLike(c, ctx);
+			break;
+		case kClassSlider:
+		case kClassScrollBar:
+		case kClassProgressBar:
+		{
+			HIThemeTrackDrawInfo info;
+
+			trackInfoOf(c, &info);
+			// The track is drawn in a frame whose origin is the view's origin
+			CGContextSaveGState(ctx);
+			CGContextTranslateCTM(ctx, bounds.origin.x, bounds.origin.y);
+			HIThemeDrawTrack(&info, NULL, ctx, kHIThemeOrientationNormal);
+			if (c->cls == kClassSlider && c->ticks > 1)
+				HIThemeDrawTrackTickMarks(&info, c->ticks, ctx, kHIThemeOrientationNormal);
+			CGContextRestoreGState(ctx);
+			break;
+		}
+		case kClassStaticText:
+		{
+			int just = -1;
+
+			if (c->hasFontStyle && (c->fontStyle.flags & (1 << 3)))
+				just = c->fontStyle.just == 0 ? -1 : (c->fontStyle.just == 1 ? 0 : 1);
+			drawString(ctx, c->title, bounds, just, c, !c->enabled);
+			break;
+		}
+		case kClassEditText:
+		{
+			CFStringRef text = copyText(c);
+			CFStringRef shown = text;
+
+			if (c->password)
+			{
+				// the characters of a password are not shown
+				CFMutableStringRef dots = CFStringCreateMutable(NULL, 0);
+
+				for (CFIndex i = 0; i < CFStringGetLength(text); i++)
+				{
+					UniChar bullet = 0x2022;
+
+					CFStringAppendCharacters(dots, &bullet, 1);
+				}
+				shown = dots;
+			}
+			CGContextSaveGState(ctx);
+			CGContextSetRGBFillColor(ctx, 1, 1, 1, 1);
+			CGContextFillRect(ctx, bounds);
+			CGContextSetRGBStrokeColor(ctx, 0.35, 0.35, 0.35, 1);
+			CGContextSetLineWidth(ctx, 1);
+			CGContextStrokeRect(ctx, CGRectInset(bounds, 0.5, 0.5));
+			CGContextRestoreGState(ctx);
+			drawString(ctx, shown, CGRectInset(bounds, 3, 2), -1, c, !c->enabled);
+			if (shown != text)
+				CFRelease(shown);
+			CFRelease(text);
+			break;
+		}
+		case kClassGroupBox:
+		{
+			HIThemeGroupBoxDrawInfo info = { 0, drawStateOf(c, false), c->primary ? kHIThemeGroupBoxKindPrimary : kHIThemeGroupBoxKindSecondary };
+			CGRect box = bounds;
+
+			if (c->title)
+			{
+				box.origin.y += 8;
+				box.size.height -= 8;
+			}
+			HIThemeDrawGroupBox(&box, &info, ctx, kHIThemeOrientationNormal);
+			if (c->title)
+				drawString(ctx, c->title, CGRectMake(bounds.origin.x + 12, bounds.origin.y, bounds.size.width - 24, 16), -1, c, !c->enabled);
+			break;
+		}
+		case kClassSeparator:
+		{
+			HIThemeSeparatorDrawInfo info = { 0, drawStateOf(c, false) };
+
+			HIThemeDrawSeparator(&bounds, &info, ctx, kHIThemeOrientationNormal);
+			break;
+		}
+		default:
+#ifndef __LP64__
+			drawExtra(c, ctx);
+#endif
+			break;
+	}
+	return noErr;
+}
+
+#ifndef __LP64__
+// An object that draws with QuickDraw finds the window's port in the event, and as the current port, clipped to the control
+static void sendDrawWithPort(ControlRef c, EventRef event)
+{
+	GrafPtr saved = NULL, port = (GrafPtr) GetWindowPort(c->window);
+	Rect r;
+
+	if (!port)
+	{
+		SendEventToEventTarget(event, c->target);
+		return;
+	}
+	GetPort(&saved);
+	SetPort(port);
+
+	RgnHandle clip = NewRgn(), box = NewRgn();
+
+	GetClip(clip);
+	rectToQD(windowFrame(c), &r);
+	RectRgn(box, &r);
+	SectRgn(clip, box, box);
+	SetClip(box);
+	SetEventParameter(event, kEventParamGrafPort, typeGrafPtr, sizeof(port), &port);
+	SendEventToEventTarget(event, c->target);
+	SetPort(port);
+	SetClip(clip);
+	DisposeRgn(clip);
+	DisposeRgn(box);
+	SetPort(saved);
+}
+#endif
+
+// Draws the view and its subviews, the parts that intersect the rectangle (window coordinates)
+static void drawView(ControlRef c, CGContextRef ctx, CGRect dirty, CGRect clip, bool skipOwnDrawing)
+{
+	if (!c->visible)
+		return;
+
+	CGRect frame = windowFrame(c);
+	CGRect visible = CGRectIntersection(frame, clip);
+
+	if (CGRectIsNull(visible))
+		return;
+
+	CGRect part = CGRectIntersection(visible, dirty);
+
+	if (CGRectIsNull(part) || CGRectIsEmpty(part))
+		return;
+	if (c->drawingEnabled && !skipOwnDrawing)
+	{
+		CGContextSaveGState(ctx);
+		CGContextClipToRect(ctx, part);
+		CGContextTranslateCTM(ctx, frame.origin.x - c->boundsOrigin.x, frame.origin.y - c->boundsOrigin.y);
+
+		EventRef event;
+
+		if (CreateEvent(NULL, kEventClassControl, kEventControlDraw, _HICurrentTime(), kEventAttributeNone, &event) == noErr)
+		{
+			ControlPartCode entire = kControlEntireControl;
+
+			SetEventParameter(event, kEventParamDirectObject, typeControlRef, sizeof(c), &c);
+			SetEventParameter(event, kEventParamCGContextRef, typeCGContextRef, sizeof(ctx), &ctx);
+			SetEventParameter(event, kEventParamControlPart, typeControlPartCode, sizeof(entire), &entire);
+#ifndef __LP64__
+			if (c->objectClass && !_HIWindowIsCompositing(c->window))
+				sendDrawWithPort(c, event);
+			else
+#endif
+			SendEventToEventTarget(event, c->target);
+			ReleaseEvent(event);
+		}
+		CGContextRestoreGState(ctx);
+	}
+	for (ControlRef child = c->firstChild; child; child = child->next)
+		drawView(child, ctx, dirty, visible, false);
+}
+
+void _HIControlsDrawWindow(WindowRef window, CGContextRef context, CGRect dirty)
+{
+	ControlRef root = _HIWindowGetRootControl(window);
+
+	if (!root)
+		return;
+	// A window that is not a compositing window shows its application's background: the root draws none
+	drawView(root, context, dirty, windowFrame(root), !_HIWindowIsCompositing(window));
+}
+
+// Draws the controls of a classic window now, whole or what intersects a rectangle (window coordinates)
+static void drawControlsNow(ControlRef root, CGRect rect, ControlRef only)
+{
+	WindowRef window = root->window;
+	CGContextRef ctx = _HIWindowBeginDrawing(window);
+
+	if (!ctx)
+		return;
+	if (only)
+		drawView(only, ctx, CGRectIntersection(rect, windowFrame(only)), windowFrame(root), false);
+	else
+		drawView(root, ctx, rect, windowFrame(root), true);
+	_HIWindowEndDrawing(window, ctx, rect);
+}
+
+#ifndef __LP64__
+void DrawControls(WindowRef theWindow)
+{
+	ControlRef root = IsValidWindowPtr(theWindow) ? _HIWindowGetRootControl(theWindow) : NULL;
+
+	if (root)
+		drawControlsNow(root, windowFrame(root), NULL);
+}
+
+void UpdateControls(WindowRef inWindow, RgnHandle inRegion)
+{
+	ControlRef root = IsValidWindowPtr(inWindow) ? _HIWindowGetRootControl(inWindow) : NULL;
+
+	if (!root)
+		return;
+
+	Rect box;
+
+	if (inRegion)
+		GetRegionBounds(inRegion, &box);
+	else
+		rectToQD(windowFrame(root), &box);
+	drawControlsNow(root, rectFromQD(&box), NULL);
+}
+
+void Draw1Control(ControlRef theControl)
+{
+	if (isControl(theControl) && theControl->window && _HIWindowGetRootControl(theControl->window))
+		drawControlsNow(_HIWindowGetRootControl(theControl->window), windowFrame(theControl), theControl);
+}
+#endif
+
+// ------------------------------------------------------------------------------------------------
+// Hit testing
+// ------------------------------------------------------------------------------------------------
+
+static CGPoint toLocal(ControlRef c, CGPoint windowPoint)
+{
+	CGRect f = windowFrame(c);
+
+	return CGPointMake(windowPoint.x - f.origin.x + c->boundsOrigin.x, windowPoint.y - f.origin.y + c->boundsOrigin.y);
+}
+
+static ControlPartCode scrollBarPartAt(ControlRef c, CGPoint local)
+{
+	HIThemeTrackDrawInfo info;
+	ControlPartCode part = 0;
+	HIPoint p = CGPointMake(local.x - c->boundsOrigin.x, local.y - c->boundsOrigin.y);
+
+	trackInfoOf(c, &info);
+	if (HIThemeHitTestTrack(&info, &p, &part))
+		return part;
+	return 0;
+}
+
+static ControlPartCode defaultHitTest(ControlRef c, CGPoint local)
+{
+	CGRect bounds = localRect(c);
+
+	if (!CGRectContainsPoint(bounds, local))
+		return kControlNoPart;
+	switch (c->cls)
+	{
+		case kClassPushButton:
+		case kClassBevelButton:
+		case kClassPopupButton:
+			return c->cls == kClassPopupButton ? kControlMenuPart : kControlButtonPart;
+		case kClassCheckBox:
+		case kClassRadioButton:
+			return kControlCheckBoxPart;
+		case kClassDisclosureTriangle:
+			return kControlTrianglePart;
+		case kClassSlider:
+		{
+			HIThemeTrackDrawInfo info;
+			ControlPartCode part = 0;
+			HIPoint p = CGPointMake(local.x - bounds.origin.x, local.y - bounds.origin.y);
+
+			trackInfoOf(c, &info);
+			if (HIThemeHitTestTrack(&info, &p, &part))
+				return part == kAppearancePartIndicator ? kControlIndicatorPart : part;
+			return kControlIndicatorPart;
+		}
+		case kClassScrollBar:
+			return scrollBarPartAt(c, local);
+#ifndef __LP64__
+		case kClassCustom:
+		{
+			CGRect f = windowFrame(c);
+
+			return testCustom(c, CGPointMake(local.x + f.origin.x - c->boundsOrigin.x, local.y + f.origin.y - c->boundsOrigin.y));
+		}
+		case kClassUserPane:
+		{
+			CGRect f = windowFrame(c);
+
+			if (c->paneHitTest)
+				return testUserPane(c, CGPointMake(local.x + f.origin.x - c->boundsOrigin.x, local.y + f.origin.y - c->boundsOrigin.y));
+			return hitTestExtra(c, local);
+		}
+#endif
+		default:
+#ifndef __LP64__
+			return hitTestExtra(c, local);
+#else
+			return kControlNoPart;
+#endif
+	}
+}
+
+// The part of the control a point (in the window's content) hits; the control's own handlers decide
+static OSStatus hitTestControl(ControlRef c, CGPoint windowPoint, ControlPartCode* outPart)
+{
+	EventRef event;
+	CGPoint local = toLocal(c, windowPoint);
+
+	*outPart = kControlNoPart;
+	if (CreateEvent(NULL, kEventClassControl, kEventControlHitTest, _HICurrentTime(), kEventAttributeNone, &event) != noErr)
+		return memFullErr;
+	SetEventParameter(event, kEventParamDirectObject, typeControlRef, sizeof(c), &c);
+	SetEventParameter(event, kEventParamMouseLocation, typeHIPoint, sizeof(local), &local);
+
+	OSStatus status = SendEventToEventTarget(event, c->target);
+	ControlPartCode part = kControlNoPart;
+
+	if (GetEventParameter(event, kEventParamControlPart, typeControlPartCode, NULL, sizeof(part), NULL, &part) == noErr)
+		*outPart = part;
+	ReleaseEvent(event);
+	return status;
+}
+
+// The deepest visible control at a point of the window's content
+static ControlRef hitView(ControlRef c, CGPoint p, ControlPartCode* outPart, bool deep)
+{
+	if (!c->visible)
+		return NULL;
+
+	CGRect frame = windowFrame(c);
+
+	if (!CGRectContainsPoint(frame, p))
+		return NULL;
+	for (ControlRef child = c->lastChild; child; child = child->prev)
+	{
+		ControlRef found = hitView(child, p, outPart, deep);
+
+		if (found)
+			return found;
+	}
+	if (c->cls == kClassRoot || (c->id.signature == kHIViewWindowContentID.signature && c->id.id == kHIViewWindowContentID.id))
+		return NULL;
+
+	ControlPartCode part;
+
+	hitTestControl(c, p, &part);
+	// QUIRK: FindControlUnderMouse() returns the topmost visible control that contains the point also when the point
+	// is in no part of it (static text, a user pane: part 0), and a disabled control with the part 0. Not documented.
+	// Evidence: black-box observation on macOS 10.14.4 i386 (tier 2). Test: test_quirk_find_control_returns_inert_controls
+	if (outPart)
+		*outPart = c->enabled ? part : kControlNoPart;
+	return c;
+}
+
+#ifndef __LP64__
+OSStatus HIViewGetSubviewHit(HIViewRef inView, const HIPoint* inPoint, Boolean inDeep, HIViewRef* outView)
+{
+	if (!isView(inView) || !inPoint || !outView)
+		return paramErr;
+
+	// The point is in the coordinates of the view
+	CGRect f = windowFrame(inView);
+	CGPoint p = CGPointMake(inPoint->x + f.origin.x - inView->boundsOrigin.x, inPoint->y + f.origin.y - inView->boundsOrigin.y);
+
+	*outView = NULL;
+	for (ControlRef child = inView->lastChild; child; child = child->prev)
+	{
+		ControlRef found = hitView(child, p, NULL, inDeep);
+
+		if (found)
+		{
+			*outView = found;
+			break;
+		}
+	}
+	return noErr;
+}
+#endif
+
+OSStatus HIViewGetViewForMouseEvent(HIViewRef inView, EventRef inEvent, HIViewRef* outView)
+{
+	if (!isView(inView) || !inEvent || !outView)
+		return paramErr;
+
+	HIPoint location;
+	CGRect f = windowFrame(inView);
+
+	*outView = NULL;
+	if (GetEventParameter(inEvent, kEventParamWindowMouseLocation, typeHIPoint, NULL, sizeof(location), NULL, &location) != noErr)
+		return eventParameterNotFoundErr;
+
+	ControlRef found = hitView(inView, CGPointMake(location.x, location.y), NULL, true);
+
+	(void) f;
+	*outView = found ? found : (inView->cls == kClassRoot ? NULL : inView);
+	return noErr;
+}
+
+// The control at a point of the window's content (the window's coordinates)
+ControlRef FindControlUnderMouse(Point inWhere, WindowRef inWindow, ControlPartCode* outPart)
+{
+	ControlRef root = IsValidWindowPtr(inWindow) ? _HIWindowGetRootControl(inWindow) : NULL;
+	ControlPartCode part = kControlNoPart;
+
+	if (outPart)
+		*outPart = kControlNoPart;
+	if (!root)
+		return NULL;
+
+	ControlRef found = hitView(root, CGPointMake(inWhere.h, inWhere.v), &part, true);
+
+	if (found && outPart)
+		*outPart = part;
+	return found;
+}
+
+#ifndef __LP64__
+ControlPartCode FindControl(Point testPoint, WindowRef theWindow, ControlRef* theControl)
+{
+	ControlRef root = IsValidWindowPtr(theWindow) ? _HIWindowGetRootControl(theWindow) : NULL;
+	ControlPartCode part = kControlNoPart;
+
+	if (theControl)
+		*theControl = NULL;
+	if (!root)
+		return kControlNoPart;
+
+	ControlRef found = hitView(root, CGPointMake(testPoint.h, testPoint.v), &part, true);
+
+	if (theControl)
+		*theControl = found;
+	return found ? part : kControlNoPart;
+}
+
+ControlPartCode TestControl(ControlRef theControl, Point testPoint)
+{
+	ControlPartCode part;
+
+	if (!isControl(theControl) || !theControl->visible)
+		return kControlNoPart;
+	hitTestControl(theControl, CGPointMake(testPoint.h, testPoint.v), &part);
+	return theControl->enabled || part == kControlNoPart ? part : kControlDisabledPart;
+}
+#endif
+
+// ------------------------------------------------------------------------------------------------
+// Clicking and tracking
+// ------------------------------------------------------------------------------------------------
+
+static OSStatus sendHit(ControlRef c, ControlPartCode part, UInt32 modifiers)
+{
+	EventRef event;
+	OSStatus status;
+
+	if (CreateEvent(NULL, kEventClassControl, kEventControlHit, _HICurrentTime(), kEventAttributeNone, &event) != noErr)
+		return eventNotHandledErr;
+	SetEventParameter(event, kEventParamDirectObject, typeControlRef, sizeof(c), &c);
+	SetEventParameter(event, kEventParamControlPart, typeControlPartCode, sizeof(part), &part);
+	SetEventParameter(event, kEventParamKeyModifiers, typeUInt32, sizeof(modifiers), &modifiers);
+	status = SendEventToEventTarget(event, c->target);
+	ReleaseEvent(event);
+	return status;
+}
+
+#ifndef __LP64__
+static void clickButton(ControlRef button)
+{
+	HiliteControl(button, kControlButtonPart);
+	_HIWindowRenderNow(button->window);
+	usleep(100000); // the button stays pressed for a moment, as with a click of the mouse
+	if (isControl(button))
+	{
+		HiliteControl(button, kControlNoPart);
+		sendHit(button, kControlButtonPart, 0);
+	}
+}
+#endif
+
+// The mouse events of a tracking loop. Returns false when the event queue ended; kind is 0 for a timeout.
+static Boolean mouseFilter(EventRef event, void* info)
+{
+	return GetEventClass(event) == kEventClassMouse;
+}
+
+static bool nextMouseEvent(ControlRef c, EventTimeout timeout, UInt32* kind, CGPoint* windowPoint)
+{
+	EventRef event;
+	OSStatus status = _HIReceiveNextEventMatching(mouseFilter, NULL, NULL, timeout, true, &event);
+
+	*kind = 0;
+	if (status == eventLoopTimedOutErr)
+		return true;
+	if (status != noErr)
+		return status != eventLoopQuitErr;
+
+	HIPoint global;
+
+	*kind = GetEventKind(event);
+	if (GetEventParameter(event, kEventParamMouseLocation, typeHIPoint, NULL, sizeof(global), NULL, &global) == noErr)
+	{
+		CGRect content = _HIWindowGetContentRect(c->window);
+
+		*windowPoint = CGPointMake(global.x - content.origin.x, global.y - content.origin.y);
+	}
+	ReleaseEvent(event);
+	return true;
+}
+
+static bool isMouseUp(UInt32 kind)
+{
+	return kind == kEventMouseUp;
+}
+
+// The action function to run for a tracking call that was given proc: (ControlActionUPP) -1 stands for the control's own action
+// function, the one in its record (Macintosh Toolbox Essentials, Control Manager, TrackControl). NULL when there is none to run,
+// also when the record holds -1, which leaves the tracking to the definition function.
+static ControlActionUPP actionFor(ControlRef c, ControlActionUPP proc)
+{
+	const ControlActionUPP defaultAction = (ControlActionUPP) -1L;
+
+	if (!proc || proc == defaultAction)
+		proc = c->action;
+	return proc == defaultAction ? NULL : proc;
+}
+
+static void callAction(ControlRef c, ControlActionUPP proc, ControlPartCode part)
+{
+	ControlActionUPP run = actionFor(c, proc);
+
+	if (run)
+		run(c, part);
+}
+
+static void setHilite(ControlRef c, ControlPartCode part)
+{
+	if (c->hilite != part)
+	{
+		c->hilite = part;
+		changed(c);
+	}
+}
+
+// Tracks a button until the mouse is released: it is highlighted while the pointer is in it
+static ControlPartCode trackButton(ControlRef c, CGPoint start, ControlPartCode part, ControlActionUPP action)
+{
+	CGPoint p = start;
+	bool inside = true;
+	UInt32 kind;
+
+	setHilite(c, part);
+	for (;;)
+	{
+		if (!nextMouseEvent(c, kEventDurationForever, &kind, &p))
+			break;
+		if (kind == 0)
+			continue;
+		inside = CGRectContainsPoint(windowFrame(c), p);
+		if (isMouseUp(kind))
+			break;
+		setHilite(c, inside ? part : kControlNoPart);
+	}
+	setHilite(c, kControlNoPart);
+	_HIWindowReleaseMouseGrab();
+	if (!inside)
+		return kControlNoPart;
+
+	return part;
+}
+
+// Sends the command of an item of the control's menu, as a command event from a menu, to the control
+static void sendMenuCommand(ControlRef c, MenuItemIndex item)
+{
+	struct HIMenuItemInfo info;
+	EventRef event;
+	HICommand hi;
+
+	if (item < 1 || item > _HIMenuItemCount(c->menu))
+		return;
+	_HIMenuGetItem(c->menu, item, &info);
+	if (info.command == 0)
+		return;
+	memset(&hi, 0, sizeof(hi));
+	hi.attributes = kHICommandFromMenu;
+	hi.commandID = info.command;
+	hi.menu.menuRef = c->menu;
+	hi.menu.menuItemIndex = item;
+	if (CreateEvent(NULL, kEventClassCommand, kEventCommandProcess, _HICurrentTime(), kEventAttributeNone, &event) == noErr)
+	{
+		SetEventParameter(event, kEventParamDirectObject, typeHICommand, sizeof(hi), &hi);
+		SendEventToEventTarget(event, c->target);
+		ReleaseEvent(event);
+	}
+}
+
+// Opens the pop-up menu of a control: the choice becomes its menu value
+static ControlPartCode trackMenu(ControlRef c, CGPoint start)
+{
+	CGRect frame = windowFrame(c);
+	CGRect content = _HIWindowGetContentRect(c->window);
+	SInt16 top = (SInt16) (content.origin.y + frame.origin.y + frame.size.height);
+	SInt16 left = (SInt16) (content.origin.x + frame.origin.x);
+
+	if (c->cls == kClassPopupButton || c->menuPlacement == kControlBevelButtonMenuOnRight)
+	{
+		if (c->cls != kClassPopupButton)
+		{
+			top = (SInt16) (content.origin.y + frame.origin.y);
+			left = (SInt16) (content.origin.x + frame.origin.x + frame.size.width);
+		}
+	}
+	setHilite(c, kControlMenuPart);
+	UInt32 choice = PopUpMenuSelect(c->menu, top, left, c->cls == kClassPopupButton ? (SInt16) c->value : (SInt16) c->menuValue);
+	setHilite(c, kControlNoPart);
+	_HIWindowReleaseMouseGrab();
+
+	MenuItemIndex item = (MenuItemIndex) (choice & 0xffff);
+
+	if (choice == 0 || item == 0)
+		return kControlNoPart;
+	if (c->cls == kClassPopupButton)
+		HIViewSetValue(c, item);
+	else if (!(c->menuBehavior & kControlBehaviorCommandMenu))
+	{
+		c->menuValue = (SInt16) item;
+		if (c->menuBehavior & kControlBehaviorMultiValueMenu)
+			; // the menu's own checks are the value
+		changed(c);
+	}
+	// An item with a command makes its command event, sent to the control: it travels from the control
+	// to its window and the application, so that a window that holds controls with menus handles their
+	// commands, also when it is not the window that has the focus (a palette)
+	sendMenuCommand(c, item);
+	return kControlMenuPart;
+}
+
+static SInt32 valueForPoint(ControlRef c, CGPoint local, CGFloat grabOffset)
+{
+	HIThemeTrackDrawInfo info;
+	CGFloat position = 0;
+	SInt32 value = c->value;
+
+	trackInfoOf(c, &info);
+
+	bool horizontal = (info.attributes & kThemeTrackHorizontal) != 0;
+	HIPoint offset = CGPointMake(local.x - c->boundsOrigin.x - (horizontal ? grabOffset : 0), local.y - c->boundsOrigin.y - (horizontal ? 0 : grabOffset));
+
+	if (HIThemeGetTrackThumbPositionFromOffset(&info, &offset, &position) == noErr &&
+		HIThemeGetTrackLiveValue(&info, position, &value) == noErr)
+		return value;
+	return c->value;
+}
+
+static ControlPartCode trackSlider(ControlRef c, CGPoint start, ControlActionUPP action)
+{
+	CGPoint p = start;
+	UInt32 kind;
+	HIThemeTrackDrawInfo info;
+	HIRect thumb;
+	CGFloat grab = 0;
+	bool horizontal;
+
+	trackInfoOf(c, &info);
+	horizontal = (info.attributes & kThemeTrackHorizontal) != 0;
+	if (HIThemeGetTrackPartBounds(&info, kAppearancePartIndicator, &thumb) == noErr)
+	{
+		CGPoint local = toLocal(c, start);
+
+		// A click on the thumb keeps the grabbed point under the pointer; a click in the groove puts the thumb's centre there
+		if (CGRectContainsPoint(thumb, CGPointMake(local.x - c->boundsOrigin.x, local.y - c->boundsOrigin.y)))
+			grab = horizontal ? (local.x - c->boundsOrigin.x - thumb.origin.x) : (local.y - c->boundsOrigin.y - thumb.origin.y);
+		else
+			grab = (horizontal ? thumb.size.width : thumb.size.height) / 2;
+	}
+	setHilite(c, kControlIndicatorPart);
+	{
+		SInt32 value = valueForPoint(c, toLocal(c, start), grab);
+
+		if (value != c->value)
+			HIViewSetValue(c, value);
+		callAction(c, action, kControlIndicatorPart);
+	}
+	for (;;)
+	{
+		if (!nextMouseEvent(c, kEventDurationForever, &kind, &p))
+			break;
+		if (kind == 0)
+			continue;
+		if (isMouseUp(kind))
+			break;
+
+		SInt32 value = valueForPoint(c, toLocal(c, p), grab);
+
+		if (value != c->value)
+		{
+			HIViewSetValue(c, value);
+			callAction(c, action, kControlIndicatorPart);
+		}
+	}
+	setHilite(c, kControlNoPart);
+	_HIWindowReleaseMouseGrab();
+	return kControlIndicatorPart;
+}
+
+// The standard action of a scroll bar's parts, when there is no action function
+static void standardScrollAction(ControlRef c, ControlPartCode part)
+{
+	SInt32 page = c->viewSize > 1 ? c->viewSize - 1 : 1;
+
+	switch (part)
+	{
+		case kControlUpButtonPart: HIViewSetValue(c, c->value - 1); break;
+		case kControlDownButtonPart: HIViewSetValue(c, c->value + 1); break;
+		case kControlPageUpPart: HIViewSetValue(c, c->value - page); break;
+		case kControlPageDownPart: HIViewSetValue(c, c->value + page); break;
+		default: break;
+	}
+}
+
+static ControlPartCode trackScrollBar(ControlRef c, CGPoint start, ControlPartCode part, ControlActionUPP action)
+{
+	CGPoint p = start;
+	UInt32 kind;
+	ControlActionUPP proc = actionFor(c, action);
+
+	if (part == kControlIndicatorPart)
+	{
+		HIThemeTrackDrawInfo info;
+		HIRect thumb;
+		CGFloat grab = 0;
+		bool horizontal;
+		SInt32 startValue = c->value;
+
+		trackInfoOf(c, &info);
+		horizontal = (info.attributes & kThemeTrackHorizontal) != 0;
+		if (HIThemeGetTrackPartBounds(&info, kAppearancePartIndicator, &thumb) == noErr)
+		{
+			CGPoint local = toLocal(c, start);
+
+			grab = horizontal ? (local.x - c->boundsOrigin.x - thumb.origin.x) : (local.y - c->boundsOrigin.y - thumb.origin.y);
+		}
+		setHilite(c, kControlIndicatorPart);
+		for (;;)
+		{
+			if (!nextMouseEvent(c, kEventDurationForever, &kind, &p))
+				break;
+			if (kind == 0)
+				continue;
+			if (isMouseUp(kind))
+				break;
+
+			SInt32 value = valueForPoint(c, toLocal(c, p), grab);
+
+			if (value != c->value)
+			{
+				HIViewSetValue(c, value);
+				callAction(c, action, kControlIndicatorPart);
+			}
+		}
+		setHilite(c, kControlNoPart);
+		_HIWindowReleaseMouseGrab();
+		(void) startValue;
+		return kControlIndicatorPart;
+	}
+
+	// The arrows and the page areas repeat while the pointer is held on them
+	bool inside = true;
+	EventTimeout delay = 0.35;
+
+	setHilite(c, part);
+	for (;;)
+	{
+		if (inside)
+		{
+			if (proc)
+				proc(c, part);
+			else
+				standardScrollAction(c, part);
+		}
+		for (;;)
+		{
+			if (!nextMouseEvent(c, delay, &kind, &p))
+				goto done;
+			if (kind == 0)
+				break;
+			if (isMouseUp(kind))
+				goto done;
+			// The pointer left the part: the repeat stops until it is back
+			ControlPartCode now = scrollBarPartAt(c, toLocal(c, p));
+
+			inside = (now == part);
+			setHilite(c, inside ? part : kControlNoPart);
+		}
+		delay = 0.06;
+	}
+done:
+	setHilite(c, kControlNoPart);
+	_HIWindowReleaseMouseGrab();
+	return part;
+}
+
+#ifndef __LP64__
+// Tracks a part of a control of a definition function until the mouse is released (Macintosh Toolbox Essentials, Control Manager,
+// TrackControl): the part is highlighted while the pointer is in it, which the definition function's testCntl says, and the action
+// function runs repeatedly meanwhile
+static ControlPartCode trackWithTest(ControlRef c, CGPoint start, ControlPartCode part, ControlActionUPP action,
+	ControlPartCode (*test)(ControlRef c, CGPoint windowPoint))
+{
+	CGPoint p = start;
+	bool inside = true;
+	UInt32 kind;
+
+	setHilite(c, part);
+	for (;;)
+	{
+		if (inside)
+			callAction(c, action, part);
+		if (!nextMouseEvent(c, actionFor(c, action) ? 0.03 : kEventDurationForever, &kind, &p))
+			break;
+		if (kind == 0)
+			continue;
+		inside = test(c, p) == part;
+		if (isMouseUp(kind))
+			break;
+		setHilite(c, inside ? part : kControlNoPart);
+	}
+	setHilite(c, kControlNoPart);
+	_HIWindowReleaseMouseGrab();
+	return inside ? part : kControlNoPart;
+}
+
+static ControlPartCode trackCustom(ControlRef c, CGPoint start, ControlPartCode part, ControlActionUPP action)
+{
+	return trackWithTest(c, start, part, action, testCustom);
+}
+
+// A user pane follows the mouse with its tracking function, which says which part the mouse was released in; without one, the part
+// its hit test function found is tracked as a control of a definition function is (Control Manager Reference, "User Pane Functions")
+static ControlPartCode trackUserPane(ControlRef c, CGPoint start, ControlPartCode part, ControlActionUPP action)
+{
+	if (c->paneTracking)
+	{
+		Point where = { (short) floor(start.y), (short) floor(start.x) };
+		ControlPartCode result = c->paneTracking(c, where, action);
+
+		_HIWindowReleaseMouseGrab();
+		return result;
+	}
+	return trackWithTest(c, start, part, action, testUserPane);
+}
+#endif
+
+#ifndef __LP64__
+// Tabs, little arrows, wells, round buttons and list boxes follow the mouse until it is released
+static ControlPartCode trackExtra(ControlRef c, CGPoint start, ControlPartCode part, ControlActionUPP action)
+{
+	CGPoint p = start;
+	UInt32 kind;
+	bool inside = true;
+
+	if (c->cls == kClassImageWell || c->cls == kClassRoundButton)
+		return trackButton(c, start, part, action);
+	if (c->cls == kClassListBox)
+	{
+		Point where = { (short) start.y, (short) start.x };
+
+		if (!c->list)
+			return kControlNoPart;
+		c->listTracking = true;
+		c->listDoubleClick = LClick(where, (EventModifiers) c->clickModifiers, c->list);
+		c->listTracking = false;
+		_HIWindowReleaseMouseGrab();
+		return c->listDoubleClick ? kControlListBoxDoubleClickPart : kControlListBoxPart;
+	}
+	if (c->cls != kClassTabs && c->cls != kClassLittleArrows)
+		return kControlNoPart;
+
+	// An arrow repeats its action while the pointer is held on it
+	EventTimeout delay = c->cls == kClassLittleArrows ? 0.35 : kEventDurationForever;
+
+	setHilite(c, part);
+	for (;;)
+	{
+		if (inside && c->cls == kClassLittleArrows)
+			callAction(c, action, part);
+		if (!nextMouseEvent(c, delay, &kind, &p))
+			break;
+		if (kind == 0)
+		{
+			delay = 0.06;
+			continue;
+		}
+		inside = hitTestExtra(c, toLocal(c, p)) == part;
+		if (isMouseUp(kind))
+			break;
+		setHilite(c, inside ? part : kControlNoPart);
+	}
+	setHilite(c, kControlNoPart);
+	_HIWindowReleaseMouseGrab();
+	if (!inside)
+		return kControlNoPart;
+	if (c->cls == kClassTabs)
+		HIViewSetValue(c, part);
+	return part;
+}
+#endif
+
+static ControlPartCode trackControlDefault(ControlRef c, CGPoint start, ControlPartCode part, ControlActionUPP action)
+{
+#ifndef __LP64__
+	// The scroll bars of a list box scroll its list, which the List Manager does from LClick()
+	if (c->cls == kClassScrollBar && c->parent && c->parent->cls == kClassListBox && c->parent->list && !c->parent->listTracking &&
+		!action && !c->action)
+	{
+		ControlRef box = c->parent;
+		Point where = { (short) start.y, (short) start.x };
+
+		box->listTracking = true;
+		LClick(where, (EventModifiers) box->clickModifiers, box->list);
+		box->listTracking = false;
+		return part;
+	}
+#endif
+	switch (c->cls)
+	{
+#ifndef __LP64__
+		case kClassCustom:
+			return trackCustom(c, start, part, action);
+		case kClassUserPane:
+			return trackUserPane(c, start, part, action);
+#endif
+		case kClassPushButton:
+		case kClassCheckBox:
+		case kClassRadioButton:
+		case kClassDisclosureTriangle:
+			return trackButton(c, start, part, action);
+		case kClassBevelButton:
+			if (c->menu)
+			{
+				ControlPartCode result = trackMenu(c, start);
+
+				if (c->menuBehavior & kControlBehaviorCommandMenu)
+					return result;
+				return result;
+			}
+			return trackButton(c, start, part, action);
+		case kClassPopupButton:
+			return trackMenu(c, start);
+		case kClassSlider:
+			return trackSlider(c, start, action);
+		case kClassScrollBar:
+			return trackScrollBar(c, start, part, action);
+		default:
+#ifndef __LP64__
+			return trackExtra(c, start, part, action);
+#else
+			return kControlNoPart;
+#endif
+	}
+}
+
+// Sends the tracking event and returns the part that was hit when the mouse was released
+static ControlPartCode trackControlEvent(ControlRef c, CGPoint startWindow, UInt32 modifiers, ControlActionUPP action)
+{
+	EventRef event;
+	CGPoint local = toLocal(c, startWindow);
+	ControlPartCode part = kControlNoPart;
+
+	if (CreateEvent(NULL, kEventClassControl, kEventControlTrack, _HICurrentTime(), kEventAttributeNone, &event) != noErr)
+		return kControlNoPart;
+	SetEventParameter(event, kEventParamDirectObject, typeControlRef, sizeof(c), &c);
+	SetEventParameter(event, kEventParamMouseLocation, typeHIPoint, sizeof(local), &local);
+	SetEventParameter(event, kEventParamKeyModifiers, typeUInt32, sizeof(modifiers), &modifiers);
+	if (action)
+		SetEventParameter(event, kEventParamControlAction, typeControlActionUPP, sizeof(action), &action);
+	if (SendEventToEventTarget(event, c->target) == noErr)
+		GetEventParameter(event, kEventParamControlPart, typeControlPartCode, NULL, sizeof(part), NULL, &part);
+	ReleaseEvent(event);
+	return part;
+}
+
+static ControlPartCode clickControl(ControlRef c, CGPoint startWindow, UInt32 modifiers, ControlActionUPP action)
+{
+	EventRef event;
+	CGPoint local = toLocal(c, startWindow);
+	ControlPartCode part = kControlNoPart;
+	EventMouseButton button = kEventMouseButtonPrimary;
+	UInt32 clicks = 1;
+
+	if (CreateEvent(NULL, kEventClassControl, kEventControlClick, _HICurrentTime(), kEventAttributeNone, &event) != noErr)
+		return kControlNoPart;
+	SetEventParameter(event, kEventParamDirectObject, typeControlRef, sizeof(c), &c);
+	SetEventParameter(event, kEventParamMouseLocation, typeHIPoint, sizeof(local), &local);
+	SetEventParameter(event, kEventParamKeyModifiers, typeUInt32, sizeof(modifiers), &modifiers);
+	SetEventParameter(event, kEventParamMouseButton, typeMouseButton, sizeof(button), &button);
+	SetEventParameter(event, kEventParamClickCount, typeUInt32, sizeof(clicks), &clicks);
+	if (action)
+		SetEventParameter(event, kEventParamControlAction, typeControlActionUPP, sizeof(action), &action);
+	if (SendEventToEventTarget(event, c->target) == noErr)
+		GetEventParameter(event, kEventParamControlPart, typeControlPartCode, NULL, sizeof(part), NULL, &part);
+	ReleaseEvent(event);
+	return part;
+}
+
+// The click of a control: the control tracks the mouse, then (when a part was hit) the hit is reported
+static OSStatus defaultClick(ControlRef c, EventRef event)
+{
+	HIPoint local;
+	UInt32 modifiers = 0;
+	ControlActionUPP action = NULL;
+	ControlPartCode part;
+	CGRect f = windowFrame(c);
+
+	if (GetEventParameter(event, kEventParamMouseLocation, typeHIPoint, NULL, sizeof(local), NULL, &local) != noErr)
+		return eventNotHandledErr;
+	GetEventParameter(event, kEventParamKeyModifiers, typeUInt32, NULL, sizeof(modifiers), NULL, &modifiers);
+	GetEventParameter(event, kEventParamControlAction, typeControlActionUPP, NULL, sizeof(action), NULL, &action);
+
+	CGPoint windowPoint = CGPointMake(local.x + f.origin.x - c->boundsOrigin.x, local.y + f.origin.y - c->boundsOrigin.y);
+
+	if (!c->enabled || !c->visible)
+		return noErr;
+#ifndef __LP64__
+	c->clickModifiers = modifiers;
+	if (c->parent && c->parent->cls == kClassListBox)
+		c->parent->clickModifiers = modifiers;
+#endif
+	part = trackControlEvent(c, windowPoint, modifiers, action);
+	SetEventParameter(event, kEventParamControlPart, typeControlPartCode, sizeof(part), &part);
+	if (part != kControlNoPart)
+		sendHit(c, part, modifiers);
+	return noErr;
+}
+
+static OSStatus defaultTrack(ControlRef c, EventRef event)
+{
+	HIPoint local;
+	ControlActionUPP action = NULL;
+	CGRect f = windowFrame(c);
+
+	if (GetEventParameter(event, kEventParamMouseLocation, typeHIPoint, NULL, sizeof(local), NULL, &local) != noErr)
+		return eventNotHandledErr;
+	GetEventParameter(event, kEventParamControlAction, typeControlActionUPP, NULL, sizeof(action), NULL, &action);
+
+	CGPoint windowPoint = CGPointMake(local.x + f.origin.x - c->boundsOrigin.x, local.y + f.origin.y - c->boundsOrigin.y);
+	ControlPartCode part;
+
+	hitTestControl(c, windowPoint, &part);
+	if (part == kControlNoPart)
+		return noErr;
+
+	ControlPartCode result = trackControlDefault(c, windowPoint, part, action);
+
+	SetEventParameter(event, kEventParamControlPart, typeControlPartCode, sizeof(result), &result);
+	return noErr;
+}
+
+// What a hit does when no handler of the control took it: the command of the control is processed
+static OSStatus defaultHit(ControlRef c, EventRef event)
+{
+	// What the standard control does when it is hit: check boxes and radio buttons that toggle by themselves, and bevel
+	// buttons that toggle or stick, change their value
+	if ((c->cls == kClassCheckBox || c->cls == kClassRadioButton) && c->autoToggle)
+		// (a mixed check box becomes checked)
+		HIViewSetValue(c, c->value == 1 ? 0 : 1);
+	else if (c->cls == kClassDisclosureTriangle && c->autoToggle)
+		HIViewSetValue(c, c->value ? 0 : 1);
+	else if (c->cls == kClassBevelButton && !c->menu && (c->behavior & kControlBehaviorToggles))
+		HIViewSetValue(c, c->value ? 0 : 1);
+	else if (c->cls == kClassBevelButton && !c->menu && (c->behavior & kControlBehaviorSticky))
+		HIViewSetValue(c, 1);
+	else if (c->cls == kClassTabs)
+	{
+		ControlPartCode part = kControlNoPart;
+
+		if (GetEventParameter(event, kEventParamControlPart, typeControlPartCode, NULL, sizeof(part), NULL, &part) == noErr && part > 0)
+			HIViewSetValue(c, part);
+	}
+	OSStatus result = eventNotHandledErr;
+
+	if (c->command)
+	{
+		EventRef command;
+		HICommand hi;
+
+		memset(&hi, 0, sizeof(hi));
+		hi.attributes = kHICommandFromControl;
+		hi.commandID = c->command;
+		if (CreateEvent(NULL, kEventClassCommand, kEventCommandProcess, _HICurrentTime(), kEventAttributeNone, &command) == noErr)
+		{
+			SetEventParameter(command, kEventParamDirectObject, typeHICommand, sizeof(hi), &hi);
+			// The hit is handled when the command it makes was
+			if (SendEventToEventTarget(command, c->target) == noErr)
+				result = noErr;
+			ReleaseEvent(command);
+		}
+	}
+	return result;
+}
+
+static OSStatus defaultSimulateHit(ControlRef c, EventRef event)
+{
+	ControlPartCode part = kControlButtonPart;
+	UInt32 modifiers = 0;
+
+	GetEventParameter(event, kEventParamControlPart, typeControlPartCode, NULL, sizeof(part), NULL, &part);
+	GetEventParameter(event, kEventParamKeyModifiers, typeUInt32, NULL, sizeof(modifiers), NULL, &modifiers);
+	if (part != kControlNoPart)
+		return sendHit(c, part, modifiers);
+	return eventNotHandledErr;
+}
+
+static OSStatus controlHandler(EventHandlerCallRef call, EventRef event, void* userData)
+{
+	ControlRef c = userData;
+
+	if (!isControl(c))
+		return eventNotHandledErr;
+	switch (GetEventKind(event))
+	{
+		case kEventControlDraw:
+		{
+			CGContextRef ctx = NULL;
+
+			if (GetEventParameter(event, kEventParamCGContextRef, typeCGContextRef, NULL, sizeof(ctx), NULL, &ctx) != noErr || !ctx)
+				return eventNotHandledErr;
+			return defaultDraw(c, ctx);
+		}
+		case kEventControlHitTest:
+		{
+			CGPoint local;
+
+			if (GetEventParameter(event, kEventParamMouseLocation, typeHIPoint, NULL, sizeof(local), NULL, &local) != noErr)
+				return eventNotHandledErr;
+
+			ControlPartCode part = defaultHitTest(c, local);
+
+			SetEventParameter(event, kEventParamControlPart, typeControlPartCode, sizeof(part), &part);
+			return noErr;
+		}
+		case kEventControlClick:
+			return defaultClick(c, event);
+		case kEventControlTrack:
+			return defaultTrack(c, event);
+		case kEventControlSimulateHit:
+			return defaultSimulateHit(c, event);
+		case kEventControlHit:
+			return defaultHit(c, event);
+	}
+	return eventNotHandledErr;
+}
+
+#ifndef __LP64__
+static bool treeHolds(ControlRef c, const void* control)
+{
+	if (c == control)
+		return true;
+	for (ControlRef child = c->firstChild; child; child = child->next)
+	{
+		if (treeHolds(child, control))
+			return true;
+	}
+	return false;
+}
+
+// Whether `control` is one of the window's controls; the pointer is only compared
+Boolean _HIControlIsInWindow(const void* control, WindowRef window)
+{
+	ControlRef root = IsValidWindowPtr(window) ? _HIWindowGetRootControl(window) : NULL;
+
+	return root && treeHolds(root, control);
+}
+
+ControlPartCode HandleControlClick(ControlRef inControl, Point inWhere, EventModifiers inModifiers, ControlActionUPP inAction)
+{
+	if (!isControl(inControl) || !inControl->window)
+		return kControlNoPart;
+	return clickControl(inControl, CGPointMake(inWhere.h, inWhere.v), inModifiers, inAction);
+}
+
+ControlPartCode TrackControl(ControlRef theControl, Point startPoint, ControlActionUPP actionProc)
+{
+	if (!isControl(theControl) || !theControl->window)
+		return kControlNoPart;
+	// The tracking lasts while the mouse button is down, and ends with its release (Macintosh Toolbox Essentials, Control Manager:
+	// TrackControl). A button that is up already (the release came before the call) leaves nothing to wait for: the part under the mouse
+	// is the answer, and no action procedure runs.
+	if (!StillDown() && !(theControl->cls == kClassUserPane && theControl->paneTracking))
+	{
+		Point global;
+		CGRect content = _HIWindowGetContentRect(theControl->window);
+		ControlPartCode part = kControlNoPart;
+
+		GetGlobalMouse(&global);
+		hitTestControl(theControl, CGPointMake(global.h - content.origin.x, global.v - content.origin.y), &part);
+		return part;
+	}
+	return trackControlEvent(theControl, CGPointMake(startPoint.h, startPoint.v), 0, actionProc);
+}
+
+ControlActionUPP NewControlActionUPP(ControlActionProcPtr userRoutine)
+{
+	return userRoutine;
+}
+
+void DisposeControlActionUPP(ControlActionUPP userUPP)
+{
+}
+
+void SetControlAction(ControlRef theControl, ControlActionUPP actionProc)
+{
+	if (isControl(theControl))
+	{
+		theControl->action = actionProc;
+		syncRecord(theControl);
+	}
+}
+
+ControlActionUPP GetControlAction(ControlRef theControl)
+{
+	return isControl(theControl) ? theControl->action : NULL;
+}
+#endif
+
+#ifndef __LP64__
+OSStatus HIViewClick(HIViewRef inView, EventRef inEvent)
+{
+	if (!isView(inView) || !inEvent || !inView->window)
+		return paramErr;
+
+	HIPoint location;
+	UInt32 modifiers = 0;
+
+	if (GetEventParameter(inEvent, kEventParamWindowMouseLocation, typeHIPoint, NULL, sizeof(location), NULL, &location) != noErr)
+		return eventParameterNotFoundErr;
+	GetEventParameter(inEvent, kEventParamKeyModifiers, typeUInt32, NULL, sizeof(modifiers), NULL, &modifiers);
+	clickControl(inView, CGPointMake(location.x, location.y), modifiers, NULL);
+	return noErr;
+}
+#endif
+
+OSStatus HIViewSimulateClick(HIViewRef inView, HIViewPartCode inPartToClick, OptionBits inModifiers, ControlPartCode* outPartClicked)
+{
+	if (!isView(inView))
+		return paramErr;
+	// QUIRK: simulating a click on a disabled or hidden control sends no event and leaves the part untouched; part 0
+	// sends the kEventControlSimulateHit event, with part 0, and nothing follows. Not documented. Evidence: black-box
+	// observation on macOS 10.14.4 i386 (tier 2). Test: test_quirk_simulate_click_disabled_and_part_zero
+	if (!inView->enabled || !inView->visible)
+		return noErr;
+	if (outPartClicked)
+		*outPartClicked = kControlNoPart;
+
+	EventRef event;
+	ControlPartCode part = inPartToClick;
+	UInt32 modifiers = inModifiers;
+
+	if (CreateEvent(NULL, kEventClassControl, kEventControlSimulateHit, _HICurrentTime(), kEventAttributeNone, &event) != noErr)
+		return memFullErr;
+	SetEventParameter(event, kEventParamDirectObject, typeControlRef, sizeof(inView), &inView);
+	SetEventParameter(event, kEventParamControlPart, typeControlPartCode, sizeof(part), &part);
+	SetEventParameter(event, kEventParamKeyModifiers, typeUInt32, sizeof(modifiers), &modifiers);
+	// QUIRK: the part that HIViewSimulateClick() reports is 0 when the hit was handled: by a handler of the control or
+	// because the command it makes was handled. A hit that nobody handled reports the part. Not documented. Evidence:
+	// black-box observation on macOS 10.14.4 i386 (tier 2). Test: test_quirk_simulate_click_part_when_handled
+	OSStatus result = SendEventToEventTarget(event, inView->target);
+
+	if (outPartClicked)
+		*outPartClicked = result == noErr ? kControlNoPart : part;
+	ReleaseEvent(event);
+	return noErr;
+}
+
+// The window gets the mouse down in its content: the control under it handles it
+bool _HIControlsWindowClick(WindowRef window, Point local, UInt32 modifiers)
+{
+	ControlRef root = _HIWindowGetRootControl(window);
+
+	if (!root)
+		return false;
+
+	ControlPartCode part = kControlNoPart;
+	ControlRef c = hitView(root, CGPointMake(local.h, local.v), &part, true);
+
+	if (!c || part == kControlNoPart)
+		return false;
+	clickControl(c, CGPointMake(local.h, local.v), modifiers, NULL);
+	return true;
+}
+
+// ------------------------------------------------------------------------------------------------
+// Control data
+// ------------------------------------------------------------------------------------------------
+
+static OSStatus copyData(const void* source, Size size, Size bufferSize, void* buffer, Size* actual)
+{
+	if (actual)
+		*actual = size;
+	if (buffer)
+	{
+		// QUIRK: the buffer of a tag of a fixed size must be of exactly that size, a larger one is as wrong as a smaller one.
+		// Not documented. Evidence: black-box observation on macOS 10.14.4 i386 (tier 2). Test: test_quirk_control_data_exact_size
+		if (bufferSize != size)
+			return errDataSizeMismatch;
+		memcpy(buffer, source, size);
+	}
+	return noErr;
+}
+
+// The text tags of static and edit text (MacRoman bytes: what fits is copied, and the length of all of it is the size)
+static OSStatus getTextData(ControlRef c, Size bufferSize, void* buffer, Size* actualSize)
+{
+	CFStringRef text = copyText(c);
+	CFIndex length = 0, capacity = CFStringGetMaximumSizeForEncoding(CFStringGetLength(text), kCFStringEncodingMacRoman) + 1;
+	UInt8* bytes = malloc(capacity);
+
+	if (!bytes)
+	{
+		CFRelease(text);
+		return memFullErr;
+	}
+	if (CFStringGetBytes(text, CFRangeMake(0, CFStringGetLength(text)), kCFStringEncodingMacRoman, '?', false, bytes, capacity, &length) <= 0)
+		length = 0;
+	if (actualSize)
+		*actualSize = (Size) length;
+	if (buffer && bufferSize > 0)
+		memcpy(buffer, bytes, length < bufferSize ? length : bufferSize);
+	free(bytes);
+	CFRelease(text);
+	return noErr;
+}
+
+// The CFString tags: a reference the caller releases
+static OSStatus copyTextData(ControlRef c, Size bufferSize, void* buffer, Size* actualSize)
+{
+	CFStringRef text = copyText(c);
+	OSStatus status = copyData(&text, sizeof(text), bufferSize, buffer, actualSize);
+
+	if (status != noErr || !buffer)
+		CFRelease(text);
+	return status;
+}
+
+static OSStatus setTextData(ControlRef c, const void* bytes, Size size)
+{
+	CFStringRef text = CFStringCreateWithBytes(NULL, bytes ? bytes : (const UInt8*) "", size, kCFStringEncodingMacRoman, false);
+	OSStatus status = SetControlTitleWithCFString(c, text);
+
+	if (text)
+		CFRelease(text);
+	return status;
+}
+
+static OSStatus checkPart(ControlRef c, ControlPartCode part)
+{
+	return part == kControlEntireControl ? noErr : errDataNotSupported;
+}
+
+#ifndef __LP64__
+static OSStatus setExtraData(ControlRef c, ControlPartCode part, ResType tag, Size size, const void* data)
+{
+	switch (c->cls)
+	{
+		case kClassTabs:
+		{
+			if (tag != kControlTabInfoTag && tag != kControlTabEnabledFlagTag)
+				break;
+			if (part < 1 || part > c->tabCount)
+				return errInvalidPartCode;
+
+			struct TabEntry* tab = &c->tabs[part - 1];
+
+			if (tag == kControlTabEnabledFlagTag)
+			{
+				if (size != sizeof(Boolean))
+					return errDataSizeMismatch;
+				tab->enabled = *(const Boolean*) data != 0;
+			}
+			else
+			{
+				CFStringRef name = NULL;
+
+				if (size < (Size) sizeof(SInt16))
+					return errDataSizeMismatch;
+				if (*(const SInt16*) data == kControlTabInfoVersionOne)
+				{
+					const ControlTabInfoRecV1* info = data;
+
+					if (size != sizeof(*info))
+						return errDataSizeMismatch;
+					tab->iconSuiteID = info->iconSuiteID;
+					if (info->name)
+						name = CFStringCreateCopy(NULL, info->name);
+				}
+				else
+				{
+					const ControlTabInfoRec* info = data;
+
+					if (size != sizeof(*info))
+						return errDataSizeMismatch;
+					tab->iconSuiteID = info->iconSuiteID;
+					name = CFStringCreateWithPascalString(NULL, info->name, kCFStringEncodingMacRoman);
+				}
+				if (tab->name)
+					CFRelease(tab->name);
+				tab->name = name;
+			}
+			changed(c);
+			return noErr;
+		}
+		case kClassLittleArrows:
+			if (tag != kControlLittleArrowsIncrementValueTag)
+				break;
+			if (size != sizeof(SInt32))
+				return errDataSizeMismatch;
+			c->increment = *(const SInt32*) data;
+			return noErr;
+		case kClassChasingArrows:
+			if (tag != kControlChasingArrowsAnimatingTag)
+				break;
+			if (size != sizeof(Boolean))
+				return errDataSizeMismatch;
+			c->animating = *(const Boolean*) data != 0;
+			return noErr;
+		case kClassClock:
+			if (tag != kControlClockLongDateTag)
+				break;
+			if (size != sizeof(LongDateRec))
+				return errDataSizeMismatch;
+			LongDateToSeconds(data, &c->clockTime);
+			valueChanged(c);
+			return noErr;
+		case kClassImageWell:
+		case kClassRoundButton:
+			if (tag == kControlImageWellContentTag)
+			{
+				if (size != sizeof(ControlButtonContentInfo))
+					return errDataSizeMismatch;
+				c->content = *(const ControlButtonContentInfo*) data;
+				changed(c);
+				return noErr;
+			}
+			if (c->cls != kClassImageWell)
+				break;
+			if (tag == kControlImageWellTransformTag)
+			{
+				if (size != sizeof(SInt16))
+					return errDataSizeMismatch;
+				c->wellTransform = *(const SInt16*) data;
+				return noErr;
+			}
+			if (tag == kControlImageWellIsDragDestinationTag)
+			{
+				if (size != sizeof(Boolean))
+					return errDataSizeMismatch;
+				c->wellDragDestination = *(const Boolean*) data != 0;
+				return noErr;
+			}
+			break;
+		default:
+			break;
+	}
+	return errDataNotSupported;
+}
+
+static OSStatus getExtraData(ControlRef c, ControlPartCode part, ResType tag, Size bufferSize, void* buffer, Size* actualSize)
+{
+	switch (c->cls)
+	{
+		case kClassTabs:
+		{
+			if (tag == kControlTabContentRectTag)
+			{
+				// the inside of the pane, in the window's coordinates
+				CGRect frame = windowFrame(c);
+				CGRect pane = CGRectOffset(CGRectInset(tabPaneRect(c), 2, 2), frame.origin.x - c->boundsOrigin.x,
+					frame.origin.y - c->boundsOrigin.y);
+				Rect content;
+
+				rectToQD(pane, &content);
+				return copyData(&content, sizeof(content), bufferSize, buffer, actualSize);
+			}
+			if (tag != kControlTabInfoTag && tag != kControlTabEnabledFlagTag)
+				break;
+			if (part < 1 || part > c->tabCount)
+				return errInvalidPartCode;
+
+			const struct TabEntry* tab = &c->tabs[part - 1];
+
+			if (tag == kControlTabEnabledFlagTag)
+			{
+				Boolean enabled = tab->enabled;
+
+				return copyData(&enabled, sizeof(enabled), bufferSize, buffer, actualSize);
+			}
+			// The caller says in the version which record it has; the CFString of version 1 is the caller's to release
+			if (!buffer || bufferSize < (Size) sizeof(SInt16))
+			{
+				if (actualSize)
+					*actualSize = sizeof(ControlTabInfoRec);
+				return buffer ? errDataSizeMismatch : noErr;
+			}
+			if (*(const SInt16*) buffer == kControlTabInfoVersionOne)
+			{
+				ControlTabInfoRecV1 info = { kControlTabInfoVersionOne, tab->iconSuiteID,
+					tab->name ? CFStringCreateCopy(NULL, tab->name) : NULL };
+				OSStatus status = copyData(&info, sizeof(info), bufferSize, buffer, actualSize);
+
+				if (status != noErr && info.name)
+					CFRelease(info.name);
+				return status;
+			}
+			else
+			{
+				ControlTabInfoRec info;
+
+				memset(&info, 0, sizeof(info));
+				info.version = kControlTabInfoVersionZero;
+				info.iconSuiteID = tab->iconSuiteID;
+				if (tab->name)
+					CFStringGetPascalString(tab->name, info.name, sizeof(info.name), kCFStringEncodingMacRoman);
+				return copyData(&info, sizeof(info), bufferSize, buffer, actualSize);
+			}
+		}
+		case kClassLittleArrows:
+			if (tag == kControlLittleArrowsIncrementValueTag)
+				return copyData(&c->increment, sizeof(c->increment), bufferSize, buffer, actualSize);
+			break;
+		case kClassChasingArrows:
+			if (tag == kControlChasingArrowsAnimatingTag)
+			{
+				Boolean animating = c->animating;
+
+				return copyData(&animating, sizeof(animating), bufferSize, buffer, actualSize);
+			}
+			break;
+		case kClassClock:
+			if (tag == kControlClockLongDateTag)
+			{
+				LongDateTime time = c->clockTime;
+				LongDateRec date;
+
+				LongSecondsToDate(&time, &date);
+				return copyData(&date, sizeof(date), bufferSize, buffer, actualSize);
+			}
+			break;
+		case kClassImageWell:
+		case kClassRoundButton:
+			if (tag == kControlImageWellContentTag)
+				return copyData(&c->content, sizeof(c->content), bufferSize, buffer, actualSize);
+			if (c->cls == kClassImageWell && tag == kControlImageWellTransformTag)
+				return copyData(&c->wellTransform, sizeof(c->wellTransform), bufferSize, buffer, actualSize);
+			if (c->cls == kClassImageWell && tag == kControlImageWellIsDragDestinationTag)
+			{
+				Boolean destination = c->wellDragDestination;
+
+				return copyData(&destination, sizeof(destination), bufferSize, buffer, actualSize);
+			}
+			break;
+		case kClassListBox:
+			if (tag == kControlListBoxListHandleTag)
+				return copyData(&c->list, sizeof(c->list), bufferSize, buffer, actualSize);
+			if (tag == kControlListBoxDoubleClickTag)
+			{
+				Boolean twice = c->listDoubleClick;
+
+				return copyData(&twice, sizeof(twice), bufferSize, buffer, actualSize);
+			}
+			break;
+		default:
+			break;
+	}
+	return errDataNotSupported;
+}
+#endif
+
+#ifndef __LP64__
+// Where a user pane keeps the function of a tag, or NULL for a tag that names none
+static void** userPaneSlot(ControlRef c, ResType tag)
+{
+	switch (tag)
+	{
+		case kControlUserPaneDrawProcTag: return (void**) &c->paneDraw;
+		case kControlUserPaneHitTestProcTag: return (void**) &c->paneHitTest;
+		case kControlUserPaneTrackingProcTag: return (void**) &c->paneTracking;
+		case kControlUserPaneIdleProcTag: return (void**) &c->paneIdle;
+		case kControlUserPaneKeyDownProcTag: return (void**) &c->paneKeyDown;
+		case kControlUserPaneActivateProcTag: return (void**) &c->paneActivate;
+		case kControlUserPaneFocusProcTag: return (void**) &c->paneFocus;
+		case kControlUserPaneBackgroundProcTag: return (void**) &c->paneBackground;
+		default: return NULL;
+	}
+}
+
+// The universal procedure pointers of the user pane functions are the functions themselves
+ControlUserPaneDrawUPP NewControlUserPaneDrawUPP(ControlUserPaneDrawProcPtr userRoutine) { return userRoutine; }
+ControlUserPaneHitTestUPP NewControlUserPaneHitTestUPP(ControlUserPaneHitTestProcPtr userRoutine) { return userRoutine; }
+ControlUserPaneTrackingUPP NewControlUserPaneTrackingUPP(ControlUserPaneTrackingProcPtr userRoutine) { return userRoutine; }
+ControlUserPaneIdleUPP NewControlUserPaneIdleUPP(ControlUserPaneIdleProcPtr userRoutine) { return userRoutine; }
+ControlUserPaneKeyDownUPP NewControlUserPaneKeyDownUPP(ControlUserPaneKeyDownProcPtr userRoutine) { return userRoutine; }
+ControlUserPaneActivateUPP NewControlUserPaneActivateUPP(ControlUserPaneActivateProcPtr userRoutine) { return userRoutine; }
+ControlUserPaneFocusUPP NewControlUserPaneFocusUPP(ControlUserPaneFocusProcPtr userRoutine) { return userRoutine; }
+ControlUserPaneBackgroundUPP NewControlUserPaneBackgroundUPP(ControlUserPaneBackgroundProcPtr userRoutine) { return userRoutine; }
+void DisposeControlUserPaneDrawUPP(ControlUserPaneDrawUPP userUPP) { (void) userUPP; }
+void DisposeControlUserPaneHitTestUPP(ControlUserPaneHitTestUPP userUPP) { (void) userUPP; }
+void DisposeControlUserPaneTrackingUPP(ControlUserPaneTrackingUPP userUPP) { (void) userUPP; }
+void DisposeControlUserPaneIdleUPP(ControlUserPaneIdleUPP userUPP) { (void) userUPP; }
+void DisposeControlUserPaneKeyDownUPP(ControlUserPaneKeyDownUPP userUPP) { (void) userUPP; }
+void DisposeControlUserPaneActivateUPP(ControlUserPaneActivateUPP userUPP) { (void) userUPP; }
+void DisposeControlUserPaneFocusUPP(ControlUserPaneFocusUPP userUPP) { (void) userUPP; }
+void DisposeControlUserPaneBackgroundUPP(ControlUserPaneBackgroundUPP userUPP) { (void) userUPP; }
+void InvokeControlUserPaneDrawUPP(ControlRef control, SInt16 part, ControlUserPaneDrawUPP userUPP) { userUPP(control, part); }
+ControlPartCode InvokeControlUserPaneHitTestUPP(ControlRef control, Point where, ControlUserPaneHitTestUPP userUPP)
+{
+	return userUPP(control, where);
+}
+ControlPartCode InvokeControlUserPaneTrackingUPP(ControlRef control, Point startPt, ControlActionUPP actionProc, ControlUserPaneTrackingUPP userUPP)
+{
+	return userUPP(control, startPt, actionProc);
+}
+void InvokeControlUserPaneIdleUPP(ControlRef control, ControlUserPaneIdleUPP userUPP) { userUPP(control); }
+ControlPartCode InvokeControlUserPaneKeyDownUPP(ControlRef control, SInt16 keyCode, SInt16 charCode, SInt16 modifiers,
+	ControlUserPaneKeyDownUPP userUPP)
+{
+	return userUPP(control, keyCode, charCode, modifiers);
+}
+void InvokeControlUserPaneActivateUPP(ControlRef control, Boolean activating, ControlUserPaneActivateUPP userUPP)
+{
+	userUPP(control, activating);
+}
+ControlPartCode InvokeControlUserPaneFocusUPP(ControlRef control, ControlFocusPart action, ControlUserPaneFocusUPP userUPP)
+{
+	return userUPP(control, action);
+}
+void InvokeControlUserPaneBackgroundUPP(ControlRef control, ControlBackgroundPtr info, ControlUserPaneBackgroundUPP userUPP)
+{
+	userUPP(control, info);
+}
+#endif
+
+OSStatus SetControlData(ControlRef inControl, ControlPartCode inPart, ResType inTagName, Size inSize, const void* inData)
+{
+	if (!isControl(inControl) || (inSize && !inData))
+		return paramErr;
+
+	ControlRef c = inControl;
+
+	switch (inTagName)
+	{
+		case kControlKindTag:
+			return errDataNotSupported;
+		case kControlSizeTag:
+			if (inSize != sizeof(ControlSize))
+				return errDataSizeMismatch;
+			c->size = *(const ControlSize*) inData;
+			changed(c);
+			return noErr;
+		case kControlFontStyleTag:
+			if (inSize != sizeof(ControlFontStyleRec))
+				return errDataSizeMismatch;
+			c->fontStyle = *(const ControlFontStyleRec*) inData;
+			c->hasFontStyle = true;
+			changed(c);
+			return noErr;
+		default:
+			break;
+	}
+#ifndef __LP64__
+	if (c->cls == kClassUserPane)
+	{
+		void** slot = userPaneSlot(c, inTagName);
+
+		if (slot)
+		{
+			if (inSize != sizeof(void*))
+				return errDataSizeMismatch;
+			memcpy(slot, inData, sizeof(void*));
+			if (inTagName == kControlUserPaneDrawProcTag)
+				changed(c);
+			return noErr;
+		}
+	}
+#endif
+	switch (c->cls)
+	{
+		case kClassBevelButton:
+			if (inTagName == kControlBevelButtonMenuValueTag)
+			{
+				if (inSize != sizeof(SInt16))
+					return errDataSizeMismatch;
+				c->menuValue = *(const SInt16*) inData;
+				changed(c);
+				return noErr;
+			}
+			if (inTagName == kControlBevelButtonMenuRefTag)
+			{
+				if (inSize != sizeof(MenuRef))
+					return errDataSizeMismatch;
+				if (c->menu && c->menuOwned)
+					CFRelease((CFTypeRef) c->menu);
+				c->menu = *(MenuRef const*) inData;
+				c->menuOwned = false;
+				changed(c);
+				return noErr;
+			}
+			if (inTagName == kControlBevelButtonContentTag)
+			{
+				if (inSize != sizeof(ControlButtonContentInfo))
+					return errDataSizeMismatch;
+				c->content = *(const ControlButtonContentInfo*) inData;
+				changed(c);
+				return noErr;
+			}
+			if (inTagName == kControlBevelButtonTransformTag || inTagName == kControlBevelButtonTextAlignTag ||
+				inTagName == kControlBevelButtonTextOffsetTag || inTagName == kControlBevelButtonGraphicAlignTag ||
+				inTagName == kControlBevelButtonGraphicOffsetTag || inTagName == kControlBevelButtonTextPlaceTag ||
+				inTagName == kControlBevelButtonCenterPopupGlyphTag || inTagName == kControlBevelButtonMenuDelayTag ||
+				inTagName == kControlBevelButtonScaleIconTag)
+				return noErr;
+			break;
+		case kClassStaticText:
+			if (inTagName == kControlStaticTextCFStringTag)
+			{
+				if (inSize != sizeof(CFStringRef))
+					return errDataSizeMismatch;
+				return SetControlTitleWithCFString(c, *(const CFStringRef*) inData);
+			}
+			if (inTagName == kControlStaticTextTextTag)
+				return setTextData(c, inData, inSize);
+			if (inTagName == kControlStaticTextTruncTag || inTagName == kControlStaticTextTextHeightTag)
+				return noErr;
+			break;
+		case kClassEditText:
+			if (inTagName == kControlEditTextCFStringTag || inTagName == kControlEditTextPasswordCFStringTag)
+			{
+				if (inSize != sizeof(CFStringRef))
+					return errDataSizeMismatch;
+				return SetControlTitleWithCFString(c, *(const CFStringRef*) inData);
+			}
+			if (inTagName == kControlEditTextTextTag || inTagName == kControlEditTextPasswordTag)
+				return setTextData(c, inData, inSize);
+			if (inTagName == kControlEditTextSelectionTag)
+			{
+				const ControlEditTextSelectionRec* selection = inData;
+
+				if (inSize != sizeof(ControlEditTextSelectionRec))
+					return errDataSizeMismatch;
+				if (c->textOwner && c->textOwner->setSelection)
+					return c->textOwner->setSelection(c, selection->selStart, selection->selEnd, c->textOwnerRef);
+				c->selStart = selection->selStart;
+				c->selEnd = selection->selEnd;
+				changed(c);
+				return noErr;
+			}
+			break;
+		case kClassPicture:
+			if (inTagName == kControlPictureHandleTag)
+			{
+				if (inSize != sizeof(Handle))
+					return errDataSizeMismatch;
+				c->content.contentType = kControlContentPictHandle;
+				c->content.u.picture = *(Handle const*) inData;
+				changed(c);
+				return noErr;
+			}
+			if (inTagName == kControlIconContentTag)
+			{
+				if (inSize != sizeof(ControlButtonContentInfo))
+					return errDataSizeMismatch;
+				c->content = *(const ControlButtonContentInfo*) inData;
+				changed(c);
+				return noErr;
+			}
+			break;
+		case kClassIcon:
+			if (inTagName == kControlIconContentTag)
+			{
+				if (inSize != sizeof(ControlButtonContentInfo))
+					return errDataSizeMismatch;
+				c->content = *(const ControlButtonContentInfo*) inData;
+				changed(c);
+				return noErr;
+			}
+			if (inTagName == kControlIconResourceIDTag)
+			{
+				if (inSize != sizeof(SInt16))
+					return errDataSizeMismatch;
+				c->content.contentType = kControlContentIconSuiteRes;
+				c->content.u.resID = *(const SInt16*) inData;
+				changed(c);
+				return noErr;
+			}
+			if (inTagName == kControlIconTransformTag || inTagName == kControlIconAlignmentTag)
+				return noErr;
+			break;
+		case kClassScrollBar:
+			if (inTagName == kControlScrollBarShowsArrowsTag)
+			{
+				if (inSize != sizeof(Boolean))
+					return errDataSizeMismatch;
+				c->showsArrows = *(const Boolean*) inData != 0;
+				changed(c);
+				return noErr;
+			}
+			break;
+		default:
+#ifndef __LP64__
+			return setExtraData(c, inPart, inTagName, inSize, inData);
+#else
+			break;
+#endif
+	}
+	(void) inPart;
+	return errDataNotSupported;
+}
+
+OSStatus GetControlData(ControlRef inControl, ControlPartCode inPart, ResType inTagName, Size inBufferSize, void* inBuffer, Size* outActualSize)
+{
+	if (!isControl(inControl))
+		return paramErr;
+
+	ControlRef c = inControl;
+
+	switch (inTagName)
+	{
+		case kControlKindTag:
+		{
+			ControlKind kind;
+
+			GetControlKind(c, &kind);
+			return copyData(&kind, sizeof(kind), inBufferSize, inBuffer, outActualSize);
+		}
+		case kControlSizeTag:
+			return copyData(&c->size, sizeof(ControlSize), inBufferSize, inBuffer, outActualSize);
+		case kControlFontStyleTag:
+			return copyData(&c->fontStyle, sizeof(ControlFontStyleRec), inBufferSize, inBuffer, outActualSize);
+		default:
+			break;
+	}
+#ifndef __LP64__
+	if (c->cls == kClassUserPane)
+	{
+		void** slot = userPaneSlot(c, inTagName);
+
+		if (slot)
+			return copyData(slot, sizeof(void*), inBufferSize, inBuffer, outActualSize);
+	}
+#endif
+	switch (c->cls)
+	{
+		case kClassBevelButton:
+			if (inTagName == kControlBevelButtonMenuValueTag)
+				return copyData(&c->menuValue, sizeof(SInt16), inBufferSize, inBuffer, outActualSize);
+			if (inTagName == kControlBevelButtonMenuRefTag && c->menu)
+				return copyData(&c->menu, sizeof(MenuRef), inBufferSize, inBuffer, outActualSize);
+			if (inTagName == kControlBevelButtonContentTag)
+				return copyData(&c->content, sizeof(ControlButtonContentInfo), inBufferSize, inBuffer, outActualSize);
+			break;
+		case kClassScrollBar:
+			if (inTagName == kControlScrollBarShowsArrowsTag)
+			{
+				Boolean shows = c->showsArrows;
+
+				return copyData(&shows, sizeof(shows), inBufferSize, inBuffer, outActualSize);
+			}
+			break;
+		case kClassStaticText:
+			if (inTagName == kControlStaticTextCFStringTag)
+				return copyTextData(c, inBufferSize, inBuffer, outActualSize);
+			if (inTagName == kControlStaticTextTextTag)
+				return getTextData(c, inBufferSize, inBuffer, outActualSize);
+			break;
+		case kClassEditText:
+			if (inTagName == kControlEditTextCFStringTag || inTagName == kControlEditTextPasswordCFStringTag)
+				return copyTextData(c, inBufferSize, inBuffer, outActualSize);
+			if (inTagName == kControlEditTextTextTag || inTagName == kControlEditTextPasswordTag)
+				return getTextData(c, inBufferSize, inBuffer, outActualSize);
+			if (inTagName == kControlEditTextSelectionTag)
+			{
+				ControlEditTextSelectionRec selection = { c->selStart, c->selEnd };
+
+				if (c->textOwner && c->textOwner->getSelection &&
+					c->textOwner->getSelection(c, &selection.selStart, &selection.selEnd, c->textOwnerRef) != noErr)
+					return errDataNotSupported;
+				return copyData(&selection, sizeof(selection), inBufferSize, inBuffer, outActualSize);
+			}
+			break;
+		case kClassPicture:
+			if (inTagName == kControlPictureHandleTag)
+			{
+				Handle picture = c->content.contentType == kControlContentPictHandle ? c->content.u.picture :
+					c->content.contentType == kControlContentPictRes ? GetResource('PICT', c->content.u.resID) : NULL;
+
+				return copyData(&picture, sizeof(picture), inBufferSize, inBuffer, outActualSize);
+			}
+			if (inTagName == kControlIconContentTag)
+				return copyData(&c->content, sizeof(ControlButtonContentInfo), inBufferSize, inBuffer, outActualSize);
+			break;
+		case kClassIcon:
+			if (inTagName == kControlIconContentTag)
+				return copyData(&c->content, sizeof(ControlButtonContentInfo), inBufferSize, inBuffer, outActualSize);
+			if (inTagName == kControlIconResourceIDTag &&
+				(c->content.contentType == kControlContentIconSuiteRes || c->content.contentType == kControlContentCIconRes))
+				return copyData(&c->content.u.resID, sizeof(SInt16), inBufferSize, inBuffer, outActualSize);
+			break;
+		default:
+#ifndef __LP64__
+			return getExtraData(c, inPart, inTagName, inBufferSize, inBuffer, outActualSize);
+#else
+			break;
+#endif
+	}
+	(void) inPart;
+	return errDataNotSupported;
+}
+
+#ifndef __LP64__
+OSStatus GetControlDataSize(ControlRef inControl, ControlPartCode inPart, ResType inTagName, Size* outMaxSize)
+{
+	return GetControlData(inControl, inPart, inTagName, 0, NULL, outMaxSize);
+}
+#endif
+
+// ------------------------------------------------------------------------------------------------
+// Creating
+// ------------------------------------------------------------------------------------------------
+
+// Puts a new control in a window (its content), or leaves it loose without one
+static OSStatus placeControl(WindowRef window, ControlRef c, const Rect* bounds)
+{
+	if (!c)
+		return memFullErr;
+	if (!window)
+		return noErr;
+
+	ControlRef container = embeddingRoot(window);
+
+	if (!container)
+	{
+		disposeTree(c);
+		return errNoRootControl;
+	}
+	// The rectangle is in the window's coordinates
+	CGRect parentFrame = windowFrame(container);
+
+	c->frame.origin.x -= parentFrame.origin.x - container->boundsOrigin.x;
+	c->frame.origin.y -= parentFrame.origin.y - container->boundsOrigin.y;
+	return HIViewAddSubview(container, c);
+}
+
+static OSStatus makeControl(WindowRef window, const Rect* bounds, int cls, ControlRef* out, ControlRef* made)
+{
+	*out = NULL;
+	if (!out || !bounds)
+		return paramErr;
+	if (window && !IsValidWindowPtr(window))
+		return errInvalidWindowPtr;
+	if (window && !embeddingRoot(window))
+		return errNoRootControl;
+
+	ControlRef c = newControl(cls, rectFromQD(bounds));
+
+	if (!c)
+		return memFullErr;
+	*made = c;
+	return noErr;
+}
+
+static OSStatus finishControl(WindowRef window, ControlRef c, const Rect* bounds, ControlRef* out)
+{
+	OSStatus status = placeControl(window, c, bounds);
+
+	if (status == noErr)
+		*out = c;
+	return status;
+}
+
+#ifndef __LP64__
+OSStatus _HIControlsCreateDataBrowser(WindowRef window, const Rect* boundsRect, ControlRef* outControl)
+{
+	ControlRef c;
+	OSStatus status;
+
+	if (!outControl)
+		return paramErr;
+	status = makeControl(window, boundsRect, kClassDataBrowser, outControl, &c);
+	if (status != noErr)
+		return status;
+	return finishControl(window, c, boundsRect, outControl);
+}
+#endif
+
+static void setTitle(ControlRef c, CFStringRef title)
+{
+	if (title)
+		c->title = CFStringCreateCopy(NULL, title);
+}
+
+static OSStatus createBevelButton(WindowRef window, const Rect* boundsRect, CFStringRef title, UInt16 thickness, UInt16 behavior, ControlButtonContentInfoPtr info, SInt16 menuID, UInt16 menuBehavior, UInt16 menuPlacement, ControlRef* outControl)
+{
+	ControlRef c;
+	OSStatus status;
+
+	if (!outControl)
+		return paramErr;
+	status = makeControl(window, boundsRect, kClassBevelButton, outControl, &c);
+	if (status != noErr)
+		return status;
+	setTitle(c, title);
+	c->max = 2;
+	c->bevelThickness = thickness;
+	c->behavior = behavior;
+	c->menuBehavior = menuBehavior;
+	c->menuPlacement = menuPlacement;
+	c->menuID = menuID;
+	if (menuID != 0)
+		c->menu = GetMenuHandle(menuID);
+	if (c->menu)
+		c->menuValue = 1;
+	if (info)
+		c->content = *info;
+	return finishControl(window, c, boundsRect, outControl);
+}
+
+OSStatus CreatePushButtonControl(WindowRef window, const Rect* boundsRect, CFStringRef title, ControlRef* outControl)
+{
+	ControlRef c;
+	OSStatus status;
+
+	if (!outControl)
+		return paramErr;
+	status = makeControl(window, boundsRect, kClassPushButton, outControl, &c);
+	if (status != noErr)
+		return status;
+	setTitle(c, title);
+	return finishControl(window, c, boundsRect, outControl);
+}
+
+static OSStatus createToggle(int cls, WindowRef window, const Rect* boundsRect, CFStringRef title, SInt32 initialValue, Boolean autoToggle, ControlRef* outControl)
+{
+	ControlRef c;
+	OSStatus status;
+
+	if (!outControl)
+		return paramErr;
+	status = makeControl(window, boundsRect, cls, outControl, &c);
+	if (status != noErr)
+		return status;
+	setTitle(c, title);
+	c->max = 2;
+	c->value = initialValue;
+	c->autoToggle = autoToggle;
+	c->varCode = cls == kClassRadioButton ? 2 : 1;  // checkBoxProc and radioButProc; pushButProc is 0
+	return finishControl(window, c, boundsRect, outControl);
+}
+
+// A disclosure triangle: value 0 is closed (pointing right, or left when it was made left-facing), 1 is open (pointing down), and a
+// click toggles it when it was made to (Control Manager Reference, CreateDisclosureTriangleControl)
+OSStatus CreateDisclosureTriangleControl(WindowRef window, const Rect* boundsRect, ControlDisclosureTriangleOrientation orientation, CFStringRef title, SInt32 initialValue, Boolean drawTitle, Boolean autoToggles, ControlRef* outControl)
+{
+	ControlRef c;
+	OSStatus status;
+
+	if (!outControl)
+		return paramErr;
+	status = makeControl(window, boundsRect, kClassDisclosureTriangle, outControl, &c);
+	if (status != noErr)
+		return status;
+	setTitle(c, title);
+	c->min = 0;
+	c->max = 1;
+	c->value = initialValue ? 1 : 0;
+	c->autoToggle = autoToggles;
+	c->leftFacing = orientation == kControlDisclosureTrianglePointLeft;
+	c->drawTitle = drawTitle;
+	return finishControl(window, c, boundsRect, outControl);
+}
+
+OSStatus CreateCheckBoxControl(WindowRef window, const Rect* boundsRect, CFStringRef title, SInt32 initialValue, Boolean autoToggle, ControlRef* outControl)
+{
+	return createToggle(kClassCheckBox, window, boundsRect, title, initialValue, autoToggle, outControl);
+}
+
+static OSStatus createRadioButton(WindowRef window, const Rect* boundsRect, CFStringRef title, SInt32 initialValue, Boolean autoToggle, ControlRef* outControl)
+{
+	return createToggle(kClassRadioButton, window, boundsRect, title, initialValue, autoToggle, outControl);
+}
+
+static OSStatus createSlider(WindowRef window, const Rect* boundsRect, SInt32 value, SInt32 minimum, SInt32 maximum, ControlSliderOrientation orientation, UInt16 numTickMarks, Boolean liveTracking, ControlActionUPP liveTrackingProc, ControlRef* outControl)
+{
+	ControlRef c;
+	OSStatus status;
+
+	if (!outControl)
+		return paramErr;
+	status = makeControl(window, boundsRect, kClassSlider, outControl, &c);
+	if (status != noErr)
+		return status;
+	c->min = minimum;
+	c->max = maximum;
+	c->value = value;
+	c->ticks = numTickMarks;
+	c->live = liveTracking;
+	c->action = liveTrackingProc;
+	c->horizontal = (boundsRect->right - boundsRect->left) >= (boundsRect->bottom - boundsRect->top);
+	return finishControl(window, c, boundsRect, outControl);
+}
+
+static OSStatus createScrollBar(WindowRef window, const Rect* boundsRect, SInt32 value, SInt32 minimum, SInt32 maximum, SInt32 viewSize, Boolean liveTracking, ControlActionUPP liveTrackingProc, ControlRef* outControl)
+{
+	ControlRef c;
+	OSStatus status;
+
+	if (!outControl)
+		return paramErr;
+	status = makeControl(window, boundsRect, kClassScrollBar, outControl, &c);
+	if (status != noErr)
+		return status;
+	c->min = minimum;
+	c->max = maximum;
+	c->value = value;
+	c->viewSize = viewSize;
+	c->live = liveTracking;
+	c->action = liveTrackingProc;
+	return finishControl(window, c, boundsRect, outControl);
+}
+
+OSStatus CreateStaticTextControl(WindowRef window, const Rect* boundsRect, CFStringRef text, const ControlFontStyleRec* style, ControlRef* outControl)
+{
+	ControlRef c;
+	OSStatus status;
+
+	if (!outControl)
+		return paramErr;
+	status = makeControl(window, boundsRect, kClassStaticText, outControl, &c);
+	if (status != noErr)
+		return status;
+	setTitle(c, text);
+	if (style)
+	{
+		c->fontStyle = *style;
+		c->hasFontStyle = true;
+	}
+	return finishControl(window, c, boundsRect, outControl);
+}
+
+OSStatus CreateEditTextControl(WindowRef window, const Rect* boundsRect, CFStringRef text, Boolean isPassword, Boolean useInlineInput, const ControlFontStyleRec* style, ControlRef* outControl)
+{
+	ControlRef c;
+	OSStatus status;
+
+	if (!outControl)
+		return paramErr;
+	status = makeControl(window, boundsRect, kClassEditText, outControl, &c);
+	if (status != noErr)
+		return status;
+	setTitle(c, text);
+	c->password = isPassword != 0;
+	if (style)
+	{
+		c->fontStyle = *style;
+		c->hasFontStyle = true;
+	}
+	return finishControl(window, c, boundsRect, outControl);
+}
+
+static OSStatus createContentControl(int cls, WindowRef window, const Rect* boundsRect, const ControlButtonContentInfo* content, ControlRef* outControl)
+{
+	ControlRef c;
+	OSStatus status;
+
+	if (!outControl)
+		return paramErr;
+	status = makeControl(window, boundsRect, cls, outControl, &c);
+	if (status != noErr)
+		return status;
+	if (content)
+		c->content = *content;
+	return finishControl(window, c, boundsRect, outControl);
+}
+
+OSStatus CreatePictureControl(WindowRef window, const Rect* boundsRect, const ControlButtonContentInfo* content, Boolean dontTrack, ControlRef* outControl)
+{
+	return createContentControl(kClassPicture, window, boundsRect, content, outControl);
+}
+
+OSStatus CreateIconControl(WindowRef window, const Rect* boundsRect, const ControlButtonContentInfo* icon, Boolean dontTrack, ControlRef* outControl)
+{
+	return createContentControl(kClassIcon, window, boundsRect, icon, outControl);
+}
+
+static OSStatus createGroupBox(WindowRef window, const Rect* boundsRect, CFStringRef title, Boolean primary, ControlRef* outControl)
+{
+	ControlRef c;
+	OSStatus status;
+
+	if (!outControl)
+		return paramErr;
+	status = makeControl(window, boundsRect, kClassGroupBox, outControl, &c);
+	if (status != noErr)
+		return status;
+	setTitle(c, title);
+	c->primary = primary;
+	return finishControl(window, c, boundsRect, outControl);
+}
+
+static OSStatus createSeparator(WindowRef window, const Rect* boundsRect, ControlRef* outControl)
+{
+	ControlRef c;
+	OSStatus status;
+
+	if (!outControl)
+		return paramErr;
+	status = makeControl(window, boundsRect, kClassSeparator, outControl, &c);
+	if (status != noErr)
+		return status;
+	return finishControl(window, c, boundsRect, outControl);
+}
+
+static OSStatus createUserPane(WindowRef window, const Rect* boundsRect, UInt32 features, ControlRef* outControl)
+{
+	ControlRef c;
+	OSStatus status;
+
+	if (!outControl)
+		return paramErr;
+	status = makeControl(window, boundsRect, kClassUserPane, outControl, &c);
+	if (status != noErr)
+		return status;
+	c->features = features;
+	return finishControl(window, c, boundsRect, outControl);
+}
+
+static OSStatus createPopupButton(WindowRef window, const Rect* boundsRect, CFStringRef title, SInt16 menuID, Boolean variableWidth, SInt16 titleWidth, SInt16 titleJustification, UInt8 titleStyle, ControlRef* outControl)
+{
+	ControlRef c;
+	OSStatus status;
+
+	if (!outControl)
+		return paramErr;
+	status = makeControl(window, boundsRect, kClassPopupButton, outControl, &c);
+	if (status != noErr)
+		return status;
+	setTitle(c, title);
+	c->menuID = menuID;
+	if (menuID != 0)
+		c->menu = GetMenuHandle(menuID);
+	c->value = c->menu ? 1 : 0;
+	c->min = 0;
+	c->max = c->menu ? CountMenuItems(c->menu) : 0;
+	c->popupTitleWidth = titleWidth;
+	c->popupTitleJust = titleJustification;
+	return finishControl(window, c, boundsRect, outControl);
+}
+
+static OSStatus createProgressBar(WindowRef window, const Rect* boundsRect, SInt32 value, SInt32 minimum, SInt32 maximum, Boolean indeterminate, ControlRef* outControl)
+{
+	ControlRef c;
+	OSStatus status;
+
+	if (!outControl)
+		return paramErr;
+	status = makeControl(window, boundsRect, kClassProgressBar, outControl, &c);
+	if (status != noErr)
+		return status;
+	c->min = minimum;
+	c->max = maximum;
+	c->value = value;
+	c->indeterminate = indeterminate;
+	return finishControl(window, c, boundsRect, outControl);
+}
+
+
+#ifndef __LP64__
+OSStatus CreateBevelButtonControl(WindowRef window, const Rect* boundsRect, CFStringRef title, UInt16 thickness, UInt16 behavior, ControlButtonContentInfoPtr info, SInt16 menuID, UInt16 menuBehavior, UInt16 menuPlacement, ControlRef* outControl)
+{
+	return createBevelButton(window, boundsRect, title, thickness, behavior, info, menuID, menuBehavior, menuPlacement, outControl);
+}
+
+OSStatus CreateGroupBoxControl(WindowRef window, const Rect* boundsRect, CFStringRef title, Boolean primary, ControlRef* outControl)
+{
+	return createGroupBox(window, boundsRect, title, primary, outControl);
+}
+
+OSStatus CreatePopupButtonControl(WindowRef window, const Rect* boundsRect, CFStringRef title, SInt16 menuID, Boolean variableWidth, SInt16 titleWidth, SInt16 titleJustification, UInt8 titleStyle, ControlRef* outControl)
+{
+	return createPopupButton(window, boundsRect, title, menuID, variableWidth, titleWidth, titleJustification, titleStyle, outControl);
+}
+
+#ifndef __LP64__
+// The menu of a pop-up control is replaced; the control does not own it (an application's menu stays the application's)
+void SetControlPopupMenuHandle(ControlRef control, struct OpaqueMenuRef* popupMenu)
+{
+	if (!isControl(control) || control->cls != kClassPopupButton)
+		return;
+	if (control->menu && control->menuOwned)
+		CFRelease((CFTypeRef) control->menu);
+	control->menu = popupMenu;
+	control->menuOwned = false;
+	control->menuID = 0;
+	control->min = 0;
+	control->max = popupMenu ? CountMenuItems(popupMenu) : 0;
+	if (control->value > control->max || (control->value < 1 && control->max > 0))
+		control->value = control->max > 0 ? 1 : 0;
+	if (control->window)
+		_HIWindowInvalidateRect(control->window, windowFrame(control));
+}
+#endif
+
+OSStatus CreateProgressBarControl(WindowRef window, const Rect* boundsRect, SInt32 value, SInt32 minimum, SInt32 maximum, Boolean indeterminate, ControlRef* outControl)
+{
+	return createProgressBar(window, boundsRect, value, minimum, maximum, indeterminate, outControl);
+}
+
+OSStatus CreateRadioButtonControl(WindowRef window, const Rect* boundsRect, CFStringRef title, SInt32 initialValue, Boolean autoToggle, ControlRef* outControl)
+{
+	return createRadioButton(window, boundsRect, title, initialValue, autoToggle, outControl);
+}
+
+OSStatus CreateScrollBarControl(WindowRef window, const Rect* boundsRect, SInt32 value, SInt32 minimum, SInt32 maximum, SInt32 viewSize, Boolean liveTracking, ControlActionUPP liveTrackingProc, ControlRef* outControl)
+{
+	return createScrollBar(window, boundsRect, value, minimum, maximum, viewSize, liveTracking, liveTrackingProc, outControl);
+}
+
+OSStatus CreateSeparatorControl(WindowRef window, const Rect* boundsRect, ControlRef* outControl)
+{
+	return createSeparator(window, boundsRect, outControl);
+}
+
+OSStatus CreateSliderControl(WindowRef window, const Rect* boundsRect, SInt32 value, SInt32 minimum, SInt32 maximum, ControlSliderOrientation orientation, UInt16 numTickMarks, Boolean liveTracking, ControlActionUPP liveTrackingProc, ControlRef* outControl)
+{
+	return createSlider(window, boundsRect, value, minimum, maximum, orientation, numTickMarks, liveTracking, liveTrackingProc, outControl);
+}
+
+OSStatus CreateUserPaneControl(WindowRef window, const Rect* boundsRect, UInt32 features, ControlRef* outControl)
+{
+	return createUserPane(window, boundsRect, features, outControl);
+}
+
+#endif
+
+#ifndef __LP64__
+static void disposeExtraData(ControlRef c)
+{
+	if (c->list)
+	{
+		// disposes of the scroll bars too, which are subviews of the list box
+		ListHandle list = c->list;
+
+		c->list = NULL;
+		LDispose(list);
+	}
+	for (SInt32 i = 0; i < c->tabCount; i++)
+	{
+		if (c->tabs[i].name)
+			CFRelease(c->tabs[i].name);
+	}
+	free(c->tabs);
+	c->tabs = NULL;
+	c->tabCount = 0;
+}
+
+static void resizeTabs(ControlRef c, SInt32 count)
+{
+	if (count < 0)
+		count = 0;
+	// part codes of tabs end below the indicator part
+	if (count > kControlIndicatorPart - 1)
+		count = kControlIndicatorPart - 1;
+	for (SInt32 i = count; i < c->tabCount; i++)
+	{
+		if (c->tabs[i].name)
+			CFRelease(c->tabs[i].name);
+	}
+	if (count > c->tabCount)
+	{
+		struct TabEntry* grown = realloc(c->tabs, count * sizeof(*grown));
+
+		if (!grown)
+			return;
+		for (SInt32 i = c->tabCount; i < count; i++)
+			grown[i] = (struct TabEntry) { NULL, 0, true };
+		c->tabs = grown;
+	}
+	c->tabCount = count;
+	if (c->value < 1 && count > 0)
+		c->value = 1;
+}
+
+// Makes a control of one of these classes, to be set up and then given to finishControl()
+#define MAKE_CONTROL(cls) \
+	ControlRef c; \
+	OSStatus status; \
+	if (!outControl) \
+		return paramErr; \
+	status = makeControl(window, boundsRect, cls, outControl, &c); \
+	if (status != noErr) \
+		return status
+
+OSStatus CreateTabsControl(WindowRef window, const Rect* boundsRect, ControlTabSize size, ControlTabDirection direction, UInt16 numTabs, const ControlTabEntry* tabArray, ControlRef* outControl)
+{
+	if (direction > kThemeTabWest || (numTabs && !tabArray))
+		return paramErr;
+	MAKE_CONTROL(kClassTabs);
+	c->size = size;
+	c->tabDirection = direction;
+	resizeTabs(c, numTabs);
+	for (SInt32 i = 0; i < c->tabCount; i++)
+	{
+		if (tabArray[i].name)
+			c->tabs[i].name = CFStringCreateCopy(NULL, tabArray[i].name);
+		if (tabArray[i].icon && tabArray[i].icon->contentType == kControlContentIconSuiteRes)
+			c->tabs[i].iconSuiteID = tabArray[i].icon->u.resID;
+		c->tabs[i].enabled = tabArray[i].enabled != 0;
+	}
+	c->max = c->tabCount;
+	return finishControl(window, c, boundsRect, outControl);
+}
+
+OSStatus CreateLittleArrowsControl(WindowRef window, const Rect* boundsRect, SInt32 value, SInt32 minimum, SInt32 maximum, SInt32 increment, ControlRef* outControl)
+{
+	MAKE_CONTROL(kClassLittleArrows);
+	c->value = value;
+	c->min = minimum;
+	c->max = maximum;
+	c->increment = increment;
+	return finishControl(window, c, boundsRect, outControl);
+}
+
+OSStatus CreateChasingArrowsControl(WindowRef window, const Rect* boundsRect, ControlRef* outControl)
+{
+	MAKE_CONTROL(kClassChasingArrows);
+	c->animating = true;
+	return finishControl(window, c, boundsRect, outControl);
+}
+
+OSStatus CreatePlacardControl(WindowRef window, const Rect* boundsRect, ControlRef* outControl)
+{
+	MAKE_CONTROL(kClassPlacard);
+	return finishControl(window, c, boundsRect, outControl);
+}
+
+OSStatus CreateWindowHeaderControl(WindowRef window, const Rect* boundsRect, Boolean isListHeader, ControlRef* outControl)
+{
+	MAKE_CONTROL(kClassWindowHeader);
+	c->listHeader = isListHeader != 0;
+	return finishControl(window, c, boundsRect, outControl);
+}
+
+static LongDateTime currentLocalTime(void)
+{
+	unsigned long seconds = 0;
+
+	GetDateTime(&seconds);
+	return (LongDateTime) seconds;
+}
+
+OSStatus CreateClockControl(WindowRef window, const Rect* boundsRect, ControlClockType clockType, ControlClockFlags clockFlags, ControlRef* outControl)
+{
+	if (clockType > kControlClockTypeMonthYear)
+		return paramErr;
+	MAKE_CONTROL(kClassClock);
+	c->clockType = clockType;
+	c->clockFlags = clockFlags;
+	c->clockTime = currentLocalTime();
+	return finishControl(window, c, boundsRect, outControl);
+}
+
+OSStatus CreateImageWellControl(WindowRef window, const Rect* boundsRect, const ControlButtonContentInfo* info, ControlRef* outControl)
+{
+	return createContentControl(kClassImageWell, window, boundsRect, info, outControl);
+}
+
+OSStatus CreateRoundButtonControl(WindowRef window, const Rect* boundsRect, ControlRoundButtonSize size, ControlButtonContentInfo* content, ControlRef* outControl)
+{
+	MAKE_CONTROL(kClassRoundButton);
+	c->size = (ControlSize) size;
+	if (content)
+		c->content = *content;
+	return finishControl(window, c, boundsRect, outControl);
+}
+
+OSStatus CreateEditUnicodeTextControl(WindowRef window, const Rect* boundsRect, CFStringRef text, Boolean isPassword, const ControlFontStyleRec* style, ControlRef* outControl)
+{
+	OSStatus status = CreateEditTextControl(window, boundsRect, text, isPassword, true, style, outControl);
+
+	if (status == noErr)
+		(*outControl)->unicodeText = true;
+	return status;
+}
+
+OSStatus CreateListBoxControl(WindowRef window, const Rect* boundsRect, Boolean autoSize, SInt16 numRows, SInt16 numColumns, Boolean horizScroll, Boolean vertScroll, SInt16 cellHeight, SInt16 cellWidth, Boolean hasGrowSpace, const ListDefSpec* listDef, ControlRef* outControl)
+{
+	enum { kBar = 15 };
+
+	// The list of the List Manager needs a window to be made in
+	if (!window || numRows < 0 || numColumns < 0)
+		return paramErr;
+	MAKE_CONTROL(kClassListBox);
+	status = finishControl(window, c, boundsRect, outControl);
+	if (status != noErr)
+		return status;
+
+	// The bounds hold the frame, the cells and the scroll bars
+	Rect view = *boundsRect;
+	ListBounds cells = { 0, 0, numRows, numColumns };
+	Point cell = { cellHeight, cellWidth };
+	ListHandle list = NULL;
+
+	view.top += 1;
+	view.left += 1;
+	view.right -= vertScroll ? kBar + 1 : 1;
+	view.bottom -= horizScroll ? kBar + 1 : 1;
+	if (listDef)
+		status = CreateCustomList(&view, &cells, cell, listDef, window, true, hasGrowSpace, horizScroll, vertScroll, &list);
+	else
+	{
+		list = LNew(&view, &cells, cell, 0, window, true, hasGrowSpace, horizScroll, vertScroll);
+		status = list ? noErr : memFullErr;
+	}
+	if (status != noErr)
+	{
+		disposeOne(c);
+		*outControl = NULL;
+		return status;
+	}
+	c->list = list;
+
+	ControlRef bars[2] = { GetListVerticalScrollBar(list), GetListHorizontalScrollBar(list) };
+
+	for (int i = 0; i < 2; i++)
+	{
+		if (!isControl(bars[i]))
+			continue;
+
+		CGRect was = windowFrame(bars[i]), box = windowFrame(c);
+
+		HIViewAddSubview(c, bars[i]);
+		bars[i]->frame.origin = CGPointMake(was.origin.x - box.origin.x, was.origin.y - box.origin.y);
+	}
+	if (autoSize)
+	{
+		// the view is made as high as a whole number of cells
+		Point size;
+
+		GetListCellSize(list, &size);
+		if (size.v > 0 && view.bottom - view.top >= size.v)
+		{
+			SInt16 height = (SInt16) ((view.bottom - view.top) / size.v * size.v);
+
+			c->frame.size.height -= view.bottom - view.top - height;
+			LSize(view.right - view.left, height, list);
+		}
+	}
+	changed(c);
+	return noErr;
+}
+#undef MAKE_CONTROL
+#endif
+
+#ifndef __LP64__
+// The pop-up menu control of NewControl and 'CNTL' resources (procID 1008, popupMenuProc, or 400,
+// kControlPopupButtonProc, plus the variant bits): the minimum is the menu's ID, the maximum the title's width, the
+// value the title's style. The menu is taken from the menu list, or read with GetMenu and put in the hierarchical
+// part of the list, as the pop-up CDEF does. The control's value is then the chosen item and its maximum the number
+// of items. (Macintosh Toolbox Essentials, 5-28.) The AddResMenu variant is not available (no AppendResMenu here).
+enum { kPopupMenuProc = 1008 };
+
+static ControlRef newPopupControl(WindowRef owningWindow, const Rect* boundsRect, CFStringRef title, Boolean initiallyVisible, SInt16 titleStyle, SInt16 menuID, SInt16 titleWidth, SInt16 procID, SInt32 controlReference)
+{
+	ControlRef c = NULL;
+
+	if (menuID != 0 && !GetMenuHandle(menuID))
+	{
+		MenuRef menu = GetMenu(menuID);
+
+		if (menu)
+			InsertMenu(menu, kInsertHierarchicalMenu);
+	}
+	if (createPopupButton(owningWindow, boundsRect, title, menuID, (procID & kControlPopupVariableWidthVariant) != 0, titleWidth, (SInt8) (titleStyle & 0xFF), (UInt8) (titleStyle >> 8), &c) != noErr || !c)
+		return NULL;
+	c->refCon = controlReference;
+	if (!initiallyVisible)
+		HIViewSetVisible(c, false);
+	syncRecord(c);
+	return c;
+}
+
+// Whether the classic program's resources have the definition function of the definition ID (a 'CDEF' resource), which is then
+// registered. The Resource Manager's error is left as it was: the program asked for a control, not for a resource.
+static Boolean programDefinition(SInt16 definition)
+{
+	if (!g_classicControlLoader)
+		return false;
+
+	SInt16 resErr = LMGetResErr();
+	Boolean found = g_classicControlLoader(definition) != 0;
+
+	LMSetResErr(resErr);
+	return found;
+}
+
+// The classic control definition IDs (Macintosh Toolbox Essentials, Control Manager: pushButProc 0, checkBoxProc 1, radioButProc 2 and
+// scrollBarProc 16, each with 8 added for "use the window's font") name the buttons and the scroll bar; with the Appearance Manager
+// present they are the Appearance ones, which every other ID here is. The window's font is what the Appearance controls use anyway.
+static SInt16 appearanceProcID(SInt16 procID)
+{
+	switch (procID & ~kControlUsesOwningWindowsFontVariant)
+	{
+		case 0: return kControlPushButtonProc;
+		case 1: return kControlCheckBoxProc;
+		case 2: return kControlRadioButtonProc;
+		case 16: return kControlScrollBarProc;
+	}
+	return procID;
+}
+
+// A control whose definition function is the environment's ('CDEF' code): the record is made and filled, the definition function
+
+// A 'tab#' resource: a version word (0), the number of tabs, and for each tab the ID of its icon suite, its name (a Pascal
+// string) and six reserved bytes (Control Manager, tab controls)
+static void loadTabResource(ControlRef c, SInt16 resourceID)
+{
+	Size size = 0;
+	unsigned char* checked = _HICopyClassicResource('tab#', resourceID, &size);
+	Handle h = checked ? NULL : GetResource('tab#', resourceID);
+
+	if (!checked && (!h || !*h))
+		return;
+	if (!checked)
+		size = GetHandleSize(h);
+
+	const UInt8* p = checked ? checked : (const UInt8*) *h;
+
+	if (size >= 4 && p[0] == 0 && p[1] == 0)
+	{
+		SInt32 count = (SInt16) (p[2] << 8 | p[3]);
+		Size at = 4;
+
+		// only the tabs that are whole in the resource
+		for (SInt32 i = 0; i < count && at + 3 <= size && at + 3 + p[at + 2] + 6 <= size; i++)
+		{
+			resizeTabs(c, (UInt16) (i + 1));
+			if (c->tabCount != i + 1)
+				break;
+			c->tabs[i].iconSuiteID = (SInt16) (p[at] << 8 | p[at + 1]);
+			if (c->tabs[i].name)
+				CFRelease(c->tabs[i].name);
+			c->tabs[i].name = CFStringCreateWithPascalString(NULL, p + at + 2, kCFStringEncodingMacRoman);
+			c->tabs[i].enabled = true;
+			at += 3 + p[at + 2] + 6;
+		}
+	}
+	free(checked);
+}
+
+static OSStatus makeDefinitionControl(WindowRef owningWindow, const Rect* boundsRect, ControlDefProcPtr proc, SInt16 variation, CFStringRef title,
+	Boolean visible, SInt16 value, SInt16 minimum, SInt16 maximum, SInt32 refCon, ControlRef* out);
+
+// gets initCntl, and a visible control in a shown window is drawn (Macintosh Toolbox Essentials, Control Manager, NewControl)
+static ControlRef newCustomControl(WindowRef owningWindow, const Rect* boundsRect, CFStringRef title, Boolean visible, SInt16 value,
+	SInt16 minimum, SInt16 maximum, SInt16 procID, SInt32 refCon)
+{
+	SInt16 definition = (SInt16) (procID >> 4);
+	ControlDefProcPtr proc = findDefinition(definition);
+
+	// a 'CDEF' resource of the classic environment registers itself
+	if (!proc && g_classicControlLoader && g_classicControlLoader(definition))
+		proc = findDefinition(definition);
+	if (!proc)
+		return NULL;
+
+	ControlRef c;
+
+	return makeDefinitionControl(owningWindow, boundsRect, proc, (SInt16) (procID & 15), title, visible, value, minimum, maximum, refCon, &c) == noErr
+		? c : NULL;
+}
+
+// A control of a definition function
+static OSStatus makeDefinitionControl(WindowRef owningWindow, const Rect* boundsRect, ControlDefProcPtr proc, SInt16 variation, CFStringRef title,
+	Boolean visible, SInt16 value, SInt16 minimum, SInt16 maximum, SInt32 refCon, ControlRef* out)
+{
+	ControlRef c = NULL, placed = NULL;
+	OSStatus status = makeControl(owningWindow, boundsRect, kClassCustom, &placed, &c);
+
+	if (status != noErr)
+		return status;
+	if (!attachRecord(c))
+	{
+		disposeTree(c);
+		return memFullErr;
+	}
+	c->varCode = variation;
+	c->refCon = refCon;
+	c->value = value;
+	c->min = minimum;
+	c->max = maximum;
+	c->visible = visible != 0;
+	setTitle(c, title);
+	if ((status = finishControl(owningWindow, c, boundsRect, &placed)) != noErr)
+		return status;
+	c->defProc = proc;
+	callDefinition(c, initCntl, 0);
+	drawCustom(c);
+	*out = c;
+	return noErr;
+}
+
+// A control of an object class: the handlers of the class get the control's events, kEventControlInitialize first. An error
+// other than eventNotHandledErr from that is the error of the call, and there is no control.
+static OSStatus makeObjectControl(WindowRef owningWindow, const Rect* boundsRect, struct OpaqueToolboxObjectClassRef* cls, struct OpaqueCollection* initData,
+	ControlRef* out)
+{
+	ControlRef c = NULL, placed = NULL;
+	OSStatus status = makeControl(owningWindow, boundsRect, kClassUserPane, &placed, &c);
+
+	if (status != noErr)
+		return status;
+	c->objectClass = true;
+	if ((status = _HIToolboxObjectClassAttach(cls, c->target)) == noErr)
+	{
+		EventRef event = createNotification(c, kEventControlInitialize);
+
+		if (event)
+		{
+			UInt32 features = 0;
+
+			if (initData)
+				SetEventParameter(event, kEventParamInitCollection, typeCollection, sizeof(initData), &initData);
+			status = SendEventToEventTarget(event, c->target);
+			if (status == eventNotHandledErr)
+				status = noErr;
+			if (status == noErr && GetEventParameter(event, kEventParamControlFeatures, typeUInt32, NULL, sizeof(features), NULL, &features) == noErr)
+				c->features = features;
+			ReleaseEvent(event);
+		}
+		else
+			status = memFullErr;
+	}
+	if (status != noErr)
+	{
+		disposeTree(c);
+		return status;
+	}
+	if ((status = finishControl(owningWindow, c, boundsRect, &placed)) != noErr)
+		return status;
+	*out = c;
+	return noErr;
+}
+
+// Control Manager Reference, CreateCustomControl. A definition that is neither a function nor a class, or that has no function
+// or class, is paramErr (Mojave 10.14.4 i386).
+OSStatus CreateCustomControl(WindowRef owningWindow, const Rect* contRect, const ControlDefSpec* def, struct OpaqueCollection* initData, ControlRef* outControl)
+{
+	if (!outControl)
+		return paramErr;
+	*outControl = NULL;
+	if (!contRect || !def)
+		return paramErr;
+	switch (def->defType)
+	{
+		case kControlDefProcPtr:
+			if (!def->u.defProc)
+				return paramErr;
+			return makeDefinitionControl(owningWindow, contRect, def->u.defProc, 0, NULL, true, 0, 0, 0, 0, outControl);
+		case kControlDefObjectClass:
+			return makeObjectControl(owningWindow, contRect, def->u.classRef, initData, outControl);
+	}
+	return paramErr;
+}
+
+ControlRef NewControl(WindowRef owningWindow, const Rect* boundsRect, ConstStr255Param controlTitle, Boolean initiallyVisible, SInt16 initialValue, SInt16 minimumValue, SInt16 maximumValue, SInt16 procID, SInt32 controlReference)
+{
+	ControlRef c = NULL;
+	CFStringRef title = controlTitle ? CFStringCreateWithPascalString(NULL, controlTitle, kCFStringEncodingMacRoman) : NULL;
+	OSStatus status = paramErr;
+	SInt16 requestedProcID = procID;
+
+	procID = appearanceProcID(procID);
+	if (!boundsRect)
+		return NULL;
+	// A window gets its root control with its first control: the classic calls do not ask for one
+	// (Control Manager Reference: "a root control is created for the window if one does not already exist")
+	if (owningWindow && IsValidWindowPtr(owningWindow) && !embeddingRoot(owningWindow))
+	{
+		ControlRef root;
+
+		CreateRootControl(owningWindow, &root);
+	}
+	// A 'CDEF' resource of the classic program's own files with the definition ID of procID comes before the System's definition
+	// of that ID: the Control Manager loads the definition function with GetResource, which searches the program's resource files
+	// before the System file (Control Manager, "Control Definition IDs"; Resource Manager, "Search Path for Resources")
+	if (programDefinition((SInt16) (requestedProcID >> 4)))
+	{
+		c = newCustomControl(owningWindow, boundsRect, title, initiallyVisible, initialValue, minimumValue, maximumValue, requestedProcID,
+			controlReference);
+		if (title)
+			CFRelease(title);
+		return c;
+	}
+	if ((procID & ~15) == kControlPopupButtonProc || (procID & ~15) == kPopupMenuProc)
+		return newPopupControl(owningWindow, boundsRect, title, initiallyVisible, initialValue, minimumValue, maximumValue, procID, controlReference);
+	if (procID >= kControlBevelButtonSmallBevelProc && procID < kControlBevelButtonSmallBevelProc + 8 && (procID & ~3) == 32)
+	{
+		// The content of the button: the low byte of the minimum is the content type and the maximum the resource ID of the
+		// content (an icon suite, a color icon, a picture or an ICON). Other types name a handle or a reference that a
+		// resource cannot hold: the button has no content then.
+		ControlButtonContentInfo content = { minimumValue & 0xFF, { maximumValue } };
+		Boolean fromResource = content.contentType >= kControlContentIconSuiteRes && content.contentType <= kControlContentICONRes;
+
+		status = createBevelButton(owningWindow, boundsRect, title, procID & 3, 0, fromResource ? &content : NULL, 0, 0, 0, &c);
+	}
+	else if (procID >= kControlSliderProc && procID < kControlSliderProc + 16)
+		// the four flag bits (live feedback, tick marks, reverse direction, non-directional) are added to the ID
+		status = createSlider(owningWindow, boundsRect, initialValue, minimumValue, maximumValue, kControlSliderDoesNotPoint, 0, (procID & 1) != 0, NULL, &c);
+	else if (procID >= kControlScrollBarProc && procID < kControlScrollBarProc + 8)
+		status = createScrollBar(owningWindow, boundsRect, initialValue, minimumValue, maximumValue, 0, (procID & 2) != 0, NULL, &c);
+	else if (procID >= kControlStaticTextProc && procID < kControlStaticTextProc + 8)
+		status = CreateStaticTextControl(owningWindow, boundsRect, title, NULL, &c);
+	else if (procID == kControlPushButtonProc)
+		status = CreatePushButtonControl(owningWindow, boundsRect, title, &c);
+	else if (procID == kControlCheckBoxProc)
+		status = CreateCheckBoxControl(owningWindow, boundsRect, title, initialValue, true, &c);
+	else if (procID >= kControlTriangleProc && procID <= kControlTriangleLeftFacingAutoToggleProc)
+		// the left-facing ones are the odd ids, the auto-tracking ones have the 2 bit
+		status = CreateDisclosureTriangleControl(owningWindow, boundsRect, (procID & 1) ? kControlDisclosureTrianglePointLeft : kControlDisclosureTrianglePointRight,
+			title, initialValue, title && CFStringGetLength(title) > 0, (procID & 2) != 0, &c);
+	else if (procID == kControlRadioButtonProc)
+		status = createRadioButton(owningWindow, boundsRect, title, initialValue, true, &c);
+	else if (procID >= kControlUserPaneProc && procID < kControlUserPaneProc + 8)
+		status = createUserPane(owningWindow, boundsRect, kControlSupportsEmbedding, &c);
+	else if (procID == kControlEditTextProc || procID == kControlEditTextPasswordProc || procID == kControlEditTextInlineInputProc)
+		status = CreateEditTextControl(owningWindow, boundsRect, title, procID == kControlEditTextPasswordProc, procID == kControlEditTextInlineInputProc, NULL, &c);
+	else if (procID == kControlPictureProc || procID == kControlPictureNoTrackProc)
+	{
+		// the value is the ID of the 'PICT' resource
+		ControlButtonContentInfo content = { kControlContentPictRes, { initialValue } };
+
+		status = CreatePictureControl(owningWindow, boundsRect, &content, procID == kControlPictureNoTrackProc, &c);
+	}
+	else if (procID >= kControlIconProc && procID <= kControlIconSuiteNoTrackProc)
+	{
+		// the value is the ID of the 'cicn' resource, or of the icon suite
+		ControlButtonContentInfo content = { procID >= kControlIconSuiteProc ? kControlContentIconSuiteRes : kControlContentCIconRes, { initialValue } };
+
+		status = CreateIconControl(owningWindow, boundsRect, &content, (procID & 1) != 0, &c);
+	}
+	else if (procID == kControlSeparatorLineProc)
+		status = createSeparator(owningWindow, boundsRect, &c);
+	else if (procID >= kControlGroupBoxTextTitleProc && procID < kControlGroupBoxTextTitleProc + 8)
+		status = createGroupBox(owningWindow, boundsRect, title, true, &c);
+	else if (procID == kControlProgressBarProc)
+		status = createProgressBar(owningWindow, boundsRect, initialValue, minimumValue, maximumValue, false, &c);
+	else if ((procID & ~7) == kControlTabLargeProc)
+		// bit 0: small tabs; bits 1 and 2: the side of the pane they are on. The tabs are as many as the maximum, set below
+		status = CreateTabsControl(owningWindow, boundsRect, (procID & 1) ? kControlTabSizeSmall : kControlTabSizeLarge, (procID >> 1) & 3, 0, NULL, &c);
+	else if ((procID & ~kControlUsesOwningWindowsFontVariant) == kControlLittleArrowsProc)
+		status = CreateLittleArrowsControl(owningWindow, boundsRect, initialValue, minimumValue, maximumValue, 1, &c);
+	else if (procID == kControlChasingArrowsProc)
+		status = CreateChasingArrowsControl(owningWindow, boundsRect, &c);
+	else if (procID == kControlPlacardProc)
+		status = CreatePlacardControl(owningWindow, boundsRect, &c);
+	else if ((procID & ~kControlUsesOwningWindowsFontVariant) == kControlWindowHeaderProc ||
+		(procID & ~kControlUsesOwningWindowsFontVariant) == kControlWindowListViewHeaderProc)
+		status = CreateWindowHeaderControl(owningWindow, boundsRect, (procID & 1) != 0, &c);
+	else if ((procID & ~(kControlUsesOwningWindowsFontVariant | 3)) == kControlClockTimeProc)
+		// the value holds the clock's flags
+		status = CreateClockControl(owningWindow, boundsRect, procID & 3, (UInt16) initialValue, &c);
+	else if (procID == kControlImageWellProc)
+		status = CreateImageWellControl(owningWindow, boundsRect, NULL, &c);
+	else if (procID == kControlEditUnicodeTextProc || procID == kControlEditUnicodeTextPasswordProc)
+		status = CreateEditUnicodeTextControl(owningWindow, boundsRect, title, procID == kControlEditUnicodeTextPasswordProc, NULL, &c);
+	else if ((procID & ~(kControlUsesOwningWindowsFontVariant | 1)) == kControlListBoxProc)
+		status = CreateListBoxControl(owningWindow, boundsRect, (procID & 1) != 0, 0, 1, false, true, 0, 0, false, NULL, &c);
+	else
+	{
+		// a definition function of the classic environment ('CDEF' resource procID / 16)
+		c = newCustomControl(owningWindow, boundsRect, title, initiallyVisible, initialValue, minimumValue, maximumValue, procID, controlReference);
+		if (title)
+			CFRelease(title);
+		return c;
+	}
+	if (title)
+		CFRelease(title);
+	if (status != noErr || !c)
+		return NULL;
+	c->refCon = controlReference;
+	// the variation code is the low four bits of the definition ID (Control Manager, "Control Definition IDs"), for the
+	// System's controls as for those of a program's definition function
+	c->varCode = requestedProcID & 15;
+	if (c->cls == kClassTabs)
+	{
+		// the initial value of a tab control made this way is the ID of the 'tab#' resource that names its tabs
+		loadTabResource(c, initialValue);
+		// the tabs of the resource are the values the control can take. A maximum given with them names the number of tabs
+		// (Appearance 1.0.1); 0, which Appearance 1.0 ignored, leaves the count of the resource. (Mac OS 8 Control Manager
+		// Reference, control definition IDs: tab control.)
+		c->max = c->tabCount;
+		if (maximumValue > 0 || c->tabCount == 0)
+			HIViewSetMaximum(c, maximumValue);
+	}
+	else if (c->cls != kClassPushButton && c->cls != kClassChasingArrows && c->cls != kClassClock && c->cls != kClassImageWell &&
+		c->cls != kClassListBox)
+	{
+		c->min = minimumValue;
+		c->max = maximumValue;
+		c->value = initialValue;
+	}
+	if (!initiallyVisible)
+		HIViewSetVisible(c, false);
+	syncRecord(c);
+	return c;
+}
+
+// A control from a 'CNTL' resource: bounds, value, visibility, maximum, minimum, procID, reference constant and
+// title, made with NewControl. (Macintosh Toolbox Essentials, 5-115.)
+ControlRef GetNewControl(SInt16 resourceID, WindowRef owningWindow)
+{
+	// a classic program that keeps its resources packed has them unpacked (_HISetClassicResourceLoader)
+	Size size;
+	unsigned char* checked = _HICopyClassicResource('CNTL', resourceID, &size);
+	Handle h = checked ? NULL : GetResource('CNTL', resourceID);
+
+	if (!checked)
+	{
+		if (!h || !*h)
+			return NULL;
+		size = GetHandleSize(h);
+	}
+
+	const UInt8* p = checked ? checked : (const UInt8*) *h;
+
+	if (size < 23 || p[22] > size - 23)
+	{
+		free(checked);
+		return NULL;
+	}
+
+	Rect bounds = { (SInt16) (p[0] << 8 | p[1]), (SInt16) (p[2] << 8 | p[3]), (SInt16) (p[4] << 8 | p[5]), (SInt16) (p[6] << 8 | p[7]) };
+	Str255 title;
+	memcpy(title, p + 22, (size_t) p[22] + 1);
+	SInt16 value = (SInt16) (p[8] << 8 | p[9]);
+	Boolean visible = p[10] != 0;
+	SInt16 max = (SInt16) (p[12] << 8 | p[13]), min = (SInt16) (p[14] << 8 | p[15]), procID = (SInt16) (p[16] << 8 | p[17]);
+	SInt32 refCon = (SInt32) ((UInt32) p[18] << 24 | (UInt32) p[19] << 16 | (UInt32) p[20] << 8 | p[21]);
+
+	free(checked);
+	return NewControl(owningWindow, &bounds, title, visible, value, min, max, procID, refCon);
+}
+#endif
+
+// Bevel button menu accessors
+
+#ifndef __LP64__
+SInt16 GetBevelButtonMenuValue(ControlRef inButton, MenuItemIndex* outValue)
+{
+	if (!isControl(inButton) || inButton->cls != kClassBevelButton || !outValue)
+		return paramErr;
+	*outValue = (MenuItemIndex) inButton->menuValue;
+	return noErr;
+}
+#endif
+
+#ifndef __LP64__
+OSStatus SetBevelButtonMenuValue(ControlRef inButton, MenuItemIndex inValue)
+{
+	if (!isControl(inButton) || inButton->cls != kClassBevelButton)
+		return paramErr;
+	inButton->menuValue = (SInt16) inValue;
+	changed(inButton);
+	return noErr;
+}
+#endif
+
+// The image well accessors: the content and the transform of an image well are its control data (Control Manager Reference:
+// SetImageWellContentInfo, GetImageWellContentInfo, SetImageWellTransform). The calls are SetControlData and GetControlData with the
+// image well tags, which also give the errors for a control that is not an image well.
+#ifndef __LP64__
+OSErr GetBevelButtonContentInfo(ControlRef inButton, ControlButtonContentInfoPtr outContent)
+{
+	if (isControl(inButton) && !outContent)
+		return paramErr;
+	return (OSErr) GetControlData(inButton, kControlEntireControl, kControlBevelButtonContentTag, sizeof(*outContent), outContent, NULL);
+}
+
+OSErr SetBevelButtonContentInfo(ControlRef inButton, ControlButtonContentInfoPtr inContent)
+{
+	if (isControl(inButton) && !inContent)
+		return paramErr;
+	return (OSErr) SetControlData(inButton, kControlEntireControl, kControlBevelButtonContentTag, sizeof(*inContent), inContent);
+}
+
+OSErr GetImageWellContentInfo(ControlRef inButton, ControlButtonContentInfoPtr outContent)
+{
+	if (!outContent)
+		return paramErr;
+	return (OSErr) GetControlData(inButton, kControlEntireControl, kControlImageWellContentTag, sizeof(*outContent), outContent, NULL);
+}
+
+OSErr SetImageWellContentInfo(ControlRef inButton, ControlButtonContentInfoPtr inContent)
+{
+	if (!inContent)
+		return paramErr;
+	return (OSErr) SetControlData(inButton, kControlEntireControl, kControlImageWellContentTag, sizeof(*inContent), inContent);
+}
+
+OSErr SetImageWellTransform(ControlRef inButton, IconTransformType inTransform)
+{
+	return (OSErr) SetControlData(inButton, kControlEntireControl, kControlImageWellTransformTag, sizeof(inTransform), &inTransform);
+}
+
+// SetControlSupervisor names the control that is to have the clicks of an embedded control (Control Manager Reference). A control
+// definition function that handles the clicks of its subcontrols itself (a group of radio buttons) asks for it. The supervisor is recorded;
+// no control class of this Control Manager handles the clicks of its subcontrols, so a click still goes to the control that was hit.
+OSErr SetControlSupervisor(ControlRef inControl, ControlRef inBoss)
+{
+	if (!isControl(inControl) || (inBoss && !isControl(inBoss)))
+		return paramErr;
+	inControl->supervisor = inBoss;
+	return noErr;
+}
+#endif
+
+// ------------------------------------------------------------------------------------------------
+// Controls from nibs
+// ------------------------------------------------------------------------------------------------
+
+static SInt64 nibNumber(CFDictionaryRef d, CFStringRef key, SInt64 fallback)
+{
+	CFTypeRef value = CFDictionaryGetValue(d, key);
+	SInt64 n;
+
+	if (value && CFGetTypeID(value) == CFNumberGetTypeID() && CFNumberGetValue(value, kCFNumberSInt64Type, &n))
+		return n;
+	return fallback;
+}
+
+static bool nibBool(CFDictionaryRef d, CFStringRef key)
+{
+	CFTypeRef value = CFDictionaryGetValue(d, key);
+
+	return value && CFGetTypeID(value) == CFBooleanGetTypeID() && CFBooleanGetValue(value);
+}
+
+static bool nibBounds(CFDictionaryRef d, Rect* out)
+{
+	CFStringRef string = CFDictionaryGetValue(d, CFSTR("bounds"));
+	char text[128];
+	int top, left, bottom, right;
+
+	if (!string || CFGetTypeID(string) != CFStringGetTypeID() || !CFStringGetCString(string, text, sizeof(text), kCFStringEncodingUTF8) ||
+		sscanf(text, "%d %d %d %d", &top, &left, &bottom, &right) != 4)
+		return false;
+	*out = (Rect) { (short) top, (short) left, (short) bottom, (short) right };
+	return true;
+}
+
+static bool classIs(CFDictionaryRef d, CFStringRef name)
+{
+	CFStringRef cls = CFDictionaryGetValue(d, CFSTR("class"));
+
+	return cls && CFGetTypeID(cls) == CFStringGetTypeID() && CFStringCompare(cls, name, 0) == kCFCompareEqualTo;
+}
+
+static OSStatus makeFromNib(CFDictionaryRef d, WindowRef window, ControlRef container)
+{
+	Rect bounds;
+	ControlRef c = NULL;
+	CFStringRef title = CFDictionaryGetValue(d, CFSTR("title"));
+	SInt64 size = nibNumber(d, CFSTR("controlSize"), 0);
+
+	if (title && CFGetTypeID(title) != CFStringGetTypeID())
+		title = NULL;
+	if (!nibBounds(d, &bounds))
+		return paramErr;
+
+	if (classIs(d, CFSTR("IBCarbonBevelButton")))
+	{
+		ControlButtonContentInfo content = { 0 };
+		MenuRef menu = NULL;
+		CFDictionaryRef menuDescription = CFDictionaryGetValue(d, CFSTR("menu"));
+		UInt16 behavior = (UInt16) nibNumber(d, CFSTR("behavior"), 0);
+
+		content.contentType = (ControlContentType) nibNumber(d, CFSTR("contentType"), 0);
+		content.u.resID = (SInt16) nibNumber(d, CFSTR("contentResID"), 0);
+		if (content.contentType == kControlContentTextOnly)
+			memset(&content.u, 0, sizeof(content.u));
+		if (createBevelButton(NULL, &bounds, title, (UInt16) nibNumber(d, CFSTR("bevelThickness"), 1), behavior, &content, 0,
+			(UInt16) nibNumber(d, CFSTR("menuBehavior"), 0), (UInt16) nibNumber(d, CFSTR("menuPlacement"), 0), &c) != noErr)
+			return memFullErr;
+		if (menuDescription && CFGetTypeID(menuDescription) == CFDictionaryGetTypeID() && _HICreateMenuFromNibDescription(menuDescription, &menu) == noErr)
+		{
+			c->menu = menu;
+			c->menuOwned = true;
+			c->menuValue = (SInt16) nibNumber(d, CFSTR("selectedItem"), 1);
+		}
+		c->rounded = nibBool(d, CFSTR("rounded"));
+	}
+	else if (classIs(d, CFSTR("IBCarbonSlider")))
+	{
+		SInt32 value = (SInt32) nibNumber(d, CFSTR("initialValue"), 50);
+
+		if (createSlider(NULL, &bounds, value, (SInt32) nibNumber(d, CFSTR("minimum"), 0), (SInt32) nibNumber(d, CFSTR("maximum"), 100),
+			kControlSliderPointsDownOrRight, (UInt16) nibNumber(d, CFSTR("numTickMarks"), 0), nibBool(d, CFSTR("isLive")), NULL, &c) != noErr)
+			return memFullErr;
+	}
+	else if (classIs(d, CFSTR("IBCarbonScrollBar")))
+	{
+		if (createScrollBar(NULL, &bounds, (SInt32) nibNumber(d, CFSTR("initialValue"), 0), (SInt32) nibNumber(d, CFSTR("minimum"), 0),
+			(SInt32) nibNumber(d, CFSTR("maximum"), 100), (SInt32) nibNumber(d, CFSTR("viewSize"), 0), nibBool(d, CFSTR("isLive")), NULL, &c) != noErr)
+			return memFullErr;
+	}
+	else if (classIs(d, CFSTR("IBCarbonStaticText")))
+	{
+		if (CreateStaticTextControl(NULL, &bounds, title, NULL, &c) != noErr)
+			return memFullErr;
+	}
+	else if (classIs(d, CFSTR("IBCarbonPushButton")) || classIs(d, CFSTR("IBCarbonButton")))
+	{
+		if (CreatePushButtonControl(NULL, &bounds, title, &c) != noErr)
+			return memFullErr;
+	}
+	else if (classIs(d, CFSTR("IBCarbonPopupButton")))
+	{
+		MenuRef menu = NULL;
+		CFDictionaryRef menuDescription = CFDictionaryGetValue(d, CFSTR("menu"));
+
+		if (createPopupButton(NULL, &bounds, title, 0, true, (SInt16) nibNumber(d, CFSTR("titleWidth"), 0), 0, 0, &c) != noErr)
+			return memFullErr;
+		if (menuDescription && CFGetTypeID(menuDescription) == CFDictionaryGetTypeID() && _HICreateMenuFromNibDescription(menuDescription, &menu) == noErr)
+		{
+			c->menu = menu;
+			c->menuOwned = true;
+			c->min = 0;
+			c->max = CountMenuItems(menu);
+			c->value = c->max > 0 ? (SInt32) nibNumber(d, CFSTR("selectedItem"), 1) : 0;
+		}
+	}
+	else if (classIs(d, CFSTR("IBCarbonCheckBox")) || classIs(d, CFSTR("IBCarbonRadioButton")))
+	{
+		bool radio = classIs(d, CFSTR("IBCarbonRadioButton"));
+		SInt32 value = (SInt32) nibNumber(d, CFSTR("initialValue"), 0);
+		OSStatus status = radio ? createRadioButton(NULL, &bounds, title, value, true, &c) : CreateCheckBoxControl(NULL, &bounds, title, value, true, &c);
+
+		if (status != noErr)
+			return memFullErr;
+	}
+	else if (classIs(d, CFSTR("IBCarbonGroupBox")))
+	{
+		if (createGroupBox(NULL, &bounds, title, !nibBool(d, CFSTR("secondary")), &c) != noErr)
+			return memFullErr;
+	}
+	else if (classIs(d, CFSTR("IBCarbonSeparator")))
+	{
+		if (createSeparator(NULL, &bounds, &c) != noErr)
+			return memFullErr;
+	}
+	else if (classIs(d, CFSTR("IBCarbonProgressBar")))
+	{
+		if (createProgressBar(NULL, &bounds, (SInt32) nibNumber(d, CFSTR("initialValue"), 0), (SInt32) nibNumber(d, CFSTR("minimum"), 0),
+			(SInt32) nibNumber(d, CFSTR("maximum"), 100), nibBool(d, CFSTR("indeterminate")), &c) != noErr)
+			return memFullErr;
+	}
+	else if (classIs(d, CFSTR("IBCarbonUserPane")) || classIs(d, CFSTR("IBCarbonView")))
+	{
+		if (createUserPane(NULL, &bounds, kControlSupportsEmbedding, &c) != noErr)
+			return memFullErr;
+	}
+	else
+		return noErr; // a control the Control Manager does not make: left out
+
+	// The nib records the size as the Control Manager's enumeration; a "small" flag asks for the small size
+	if (size >= kControlSizeNormal && size <= kControlSizeMini)
+		c->size = (ControlSize) size;
+	if (nibBool(d, CFSTR("small")))
+		c->size = kControlSizeSmall;
+	c->id.signature = (OSType) nibNumber(d, CFSTR("controlSignature"), 0);
+	c->id.id = (SInt32) nibNumber(d, CFSTR("controlID"), 0);
+	c->command = (UInt32) nibNumber(d, CFSTR("command"), 0);
+	if (nibNumber(d, CFSTR("initialValue"), -1) >= 0 && (c->cls == kClassBevelButton))
+		c->value = (SInt32) nibNumber(d, CFSTR("initialValue"), 0);
+	if (nibBool(d, CFSTR("invisible")))
+		c->visible = false;
+	if (nibBool(d, CFSTR("disabled")))
+		c->enabled = false;
+
+	// The rectangle of a nib control is in its container's coordinates
+	if (container)
+		HIViewAddSubview(container, c);
+
+	CFArrayRef subviews = CFDictionaryGetValue(d, CFSTR("subviews"));
+
+	if (subviews && CFGetTypeID(subviews) == CFArrayGetTypeID())
+	{
+		for (CFIndex i = 0; i < CFArrayGetCount(subviews); i++)
+		{
+			CFDictionaryRef sub = CFArrayGetValueAtIndex(subviews, i);
+
+			if (CFGetTypeID(sub) == CFDictionaryGetTypeID())
+				makeFromNib(sub, window, c);
+		}
+	}
+	return noErr;
+}
+
+OSStatus _HICreateControlsFromNibDescription(CFDictionaryRef rootDescription, WindowRef window)
+{
+	CFArrayRef subviews = CFDictionaryGetValue(rootDescription, CFSTR("subviews"));
+	ControlRef root = _HIWindowGetRootControl(window);
+	ControlRef container;
+
+	if (!root)
+	{
+		OSStatus status = CreateRootControl(window, &root);
+
+		if (status != noErr)
+			return status;
+	}
+	container = embeddingRoot(window);
+	if (!subviews || CFGetTypeID(subviews) != CFArrayGetTypeID())
+		return noErr;
+	for (CFIndex i = 0; i < CFArrayGetCount(subviews); i++)
+	{
+		CFDictionaryRef sub = CFArrayGetValueAtIndex(subviews, i);
+
+		if (CFGetTypeID(sub) == CFDictionaryGetTypeID())
+		{
+			OSStatus status = makeFromNib(sub, window, container);
+
+			if (status != noErr)
+				return status;
+		}
+	}
+	return noErr;
+}
+
+#ifndef __LP64__
+// ------------------------------------------------------------------------------------------------
+// Classic Control Manager calls
+// ------------------------------------------------------------------------------------------------
+
+// Draws one control into the current port. The controls of a window all draw into the window's own port, which is the
+// port the program has current when it calls this, so this is Draw1Control().
+void DrawControlInCurrentPort(ControlRef inControl)
+{
+	Draw1Control(inControl);
+}
+
+// Shows or hides a control, drawing the change or not as asked
+OSErr SetControlVisibility(ControlRef inControl, Boolean inIsVisible, Boolean inDoDraw)
+{
+	if (!isControl(inControl))
+		return controlHandleInvalidErr;
+	if (inIsVisible == (inControl->visible != 0))
+		return noErr;
+	inControl->visible = inIsVisible != 0;
+	if (inDoDraw && inControl->window)
+		_HIWindowRenderNow(inControl->window);
+	return noErr;
+}
+
+// The menu of a pop-up menu button, or NULL for any other control
+MenuHandle GetControlPopupMenuHandle(ControlRef inControl)
+{
+	if (!isControl(inControl) || inControl->cls != kClassPopupButton)
+		return NULL;
+	return inControl->menu;
+}
+#endif
+
+#ifndef __LP64__
+// ------------------------------------------------------------------------------------------------
+// Best size, idling, backgrounds, font styles
+// ------------------------------------------------------------------------------------------------
+
+// The rectangle that suits the control's content, at the control's top left corner; a control with no size of its own keeps
+// its bounds. The baseline offset is that of the text from the bottom (negative), 0 without text.
+OSErr GetBestControlRect(ControlRef inControl, Rect* outRect, SInt16* outBaseLineOffset)
+{
+	if (!isControl(inControl) || !outRect)
+		return paramErr;
+
+	ControlRef c = inControl;
+	CGRect frame = windowFrame(c);
+	CGFloat width = frame.size.width, height = frame.size.height;
+	bool small = c->size == kControlSizeSmall || c->size == kControlSizeMini;
+	bool text = false;
+	CFStringRef title = c->title ? c->title : CFSTR("");
+
+	switch (c->cls)
+	{
+		case kClassPushButton:
+			width = textWidth(c, title) + 32;
+			if (width < 58)
+				width = 58;
+			height = small ? 17 : 20;
+			text = true;
+			break;
+		case kClassCheckBox:
+		case kClassRadioButton:
+			width = textWidth(c, title) + 22;
+			height = small ? 16 : 18;
+			text = true;
+			break;
+		case kClassStaticText:
+		{
+			CFStringRef shown = copyText(c);
+
+			width = textWidth(c, shown);
+			CFRelease(shown);
+			height = small ? 14 : 17;
+			text = true;
+			break;
+		}
+		case kClassLittleArrows:
+			width = 13;
+			height = 22;
+			break;
+		case kClassChasingArrows:
+			width = height = 16;
+			break;
+		case kClassRoundButton:
+			width = height = c->size == kControlSizeLarge ? 25 : 20;
+			break;
+		case kClassClock:
+		{
+			CFStringRef shown = copyClockText(c);
+
+			width = textWidth(c, shown) + 8;
+			if (shown)
+				CFRelease(shown);
+			height = small ? 18 : 22;
+			text = true;
+			break;
+		}
+		default:
+			break;
+	}
+	rectToQD(CGRectMake(frame.origin.x, frame.origin.y, width, height), outRect);
+	if (outBaseLineOffset)
+	{
+		*outBaseLineOffset = 0;
+		if (text)
+		{
+			CTFontRef font = copyFont(c, NULL);
+			CGFloat ascent = CTFontGetAscent(font), descent = CTFontGetDescent(font);
+
+			*outBaseLineOffset = (SInt16) -floor((height - ascent - descent) / 2 + descent + 0.5);
+			CFRelease(font);
+		}
+	}
+	return noErr;
+}
+
+static void idleTree(ControlRef c, UInt32 ticks, LongDateTime now)
+{
+	if (!c->visible)
+		return;
+#ifndef __LP64__
+	// a user pane that wants idle time gets it from its idle function
+	if (c->cls == kClassUserPane && c->paneIdle && (c->features & kControlWantsIdle))
+		c->paneIdle(c);
+#endif
+	// a chasing arrows step every 6 ticks
+	if (c->cls == kClassChasingArrows && c->animating && c->enabled && ticks - c->animationTick >= 6)
+	{
+		c->animationTick = ticks;
+		c->animationIndex++;
+		changed(c);
+	}
+	else if (c->cls == kClassClock && (c->clockFlags & kControlClockIsLive) && c->clockTime != now)
+	{
+		c->clockTime = now;
+		changed(c);
+	}
+	for (ControlRef child = c->firstChild; child; child = child->next)
+		idleTree(child, ticks, now);
+}
+
+void IdleControls(WindowRef inWindow)
+{
+	ControlRef root = IsValidWindowPtr(inWindow) ? _HIWindowGetRootControl(inWindow) : NULL;
+
+	if (root)
+		idleTree(root, TickCount(), currentLocalTime());
+}
+
+// The background of the port is that of what the control is embedded in, for a control that erases itself
+OSErr SetUpControlBackground(ControlRef inControl, SInt16 inDepth, Boolean inIsColorDevice)
+{
+	if (!isControl(inControl))
+		return paramErr;
+	for (ControlRef p = inControl->parent; p; p = p->parent)
+	{
+		ThemeBrush brush;
+
+		if (p->cls == kClassTabs)
+			brush = kThemeBrushModelessDialogBackgroundActive;
+		else if (p->cls == kClassPlacard || p->cls == kClassWindowHeader)
+			brush = kThemeBrushListViewBackground;
+		else
+			continue;
+		return (OSErr) SetThemeBackground(brush, inDepth, inIsColorDevice);
+	}
+	// nothing around it paints a background of its own: the port keeps the window's
+	return noErr;
+}
+
+OSErr SetControlFontStyle(ControlRef inControl, const ControlFontStyleRec* inStyle)
+{
+	if (!inStyle)
+		return paramErr;
+	return (OSErr) SetControlData(inControl, kControlEntireControl, kControlFontStyleTag, sizeof(*inStyle), inStyle);
+}
+#endif

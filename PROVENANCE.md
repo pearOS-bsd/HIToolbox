@@ -5,3 +5,4 @@ Everything under `upstream/` is unmodified source of other open projects, copied
 | folder | origin | commit | licence | files |
 |---|---|---|---|---|
 | `upstream/ravynos-ApplicationServices` | ravynsoft/ravynos Frameworks/ApplicationServices | `60aa4ff4` | MIT (Cocotron) | 4 (24 KB) |
+| `upstream/darling-HIToolbox` | darlinghq/darling src/frameworks/Carbon/HIToolbox | `e4e660a1` | GPL-3.0 (whole folder; our changes must stay GPL-3.0 and be marked) | 84 (2 MB) |
