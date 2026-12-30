@@ -15,6 +15,8 @@ otool -L "$W/tisprobe"
 # the event probe the same way: our library in the place of Carbon's
 clang -w -arch x86_64 "$D/test/evprobe.c" "$V/HIToolbox" -framework CoreFoundation -framework CoreServices -o "$W/evprobe"
 install_name_tool -change /System/Library/Frameworks/Carbon.framework/Versions/A/Frameworks/HIToolbox.framework/Versions/A/HIToolbox "$V/HIToolbox" "$W/evprobe"
+clang -w -arch x86_64 "$D/test/menuprobe.c" "$V/HIToolbox" -framework CoreFoundation -o "$W/menuprobe"
+install_name_tool -change /System/Library/Frameworks/Carbon.framework/Versions/A/Frameworks/HIToolbox.framework/Versions/A/HIToolbox "$V/HIToolbox" "$W/menuprobe"
 clang -w "$D/keylayout/probe/kbprobe.c" -framework Carbon -framework CoreFoundation -o "$W/kbprobe"
 had=no
 if defaults export com.apple.HIToolbox "$W/before.plist"; then had=yes; fi
@@ -39,4 +41,6 @@ for n in US ABC Romanian German; do
 done
 "$W/evprobe" > "$W/ev.txt"
 diff "$D/test/apple/evprobe-vm.txt" "$W/ev.txt" && echo "Carbon events: same as Apple's ($(wc -l < "$W/ev.txt") lines)" || rc=1
+"$W/menuprobe" > "$W/menu.txt"
+diff "$D/test/apple/menuprobe-vm.txt" "$W/menu.txt" && echo "Menus: same as Apple's ($(wc -l < "$W/menu.txt") lines)" || rc=1
 exit $rc

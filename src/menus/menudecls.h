@@ -1,0 +1,43 @@
+// SPDX-License-Identifier: BSD-2-Clause
+// Menu Manager calls HIToolbox exports; the SDK does not declare all of them for 64-bit programs.
+#include <Carbon/Carbon.h>
+extern OSStatus CopyMenuItemTextAsCFString(MenuRef, MenuItemIndex, CFStringRef *);
+extern OSStatus CopyMenuTitleAsCFString(MenuRef, CFStringRef *);
+extern MenuID GetMenuID(MenuRef);
+extern OSStatus SetMenuItemKeyGlyph(MenuRef, MenuItemIndex, SInt16);
+extern void GetItemMark(MenuRef, MenuItemIndex, CharParameter *);
+extern void SetItemMark(MenuRef, MenuItemIndex, CharParameter);
+extern void CheckMenuItem(MenuRef, MenuItemIndex, Boolean);
+extern void EnableMenuItem(MenuRef, MenuItemIndex);
+extern void DisableMenuItem(MenuRef, MenuItemIndex);
+extern void DeleteMenuItem(MenuRef, MenuItemIndex);
+extern OSStatus CreateNewMenu(MenuID, MenuAttributes, MenuRef *);
+extern OSStatus GetMenuItemCommandID(MenuRef, MenuItemIndex, MenuCommand *);
+extern OSStatus SetMenuItemCommandID(MenuRef, MenuItemIndex, MenuCommand);
+extern OSStatus GetMenuItemAttributes(MenuRef, MenuItemIndex, MenuItemAttributes *);
+extern OSStatus GetMenuItemCommandKey(MenuRef, MenuItemIndex, Boolean, UInt16 *);
+extern OSStatus SetMenuItemCommandKey(MenuRef, MenuItemIndex, Boolean, UInt16);
+extern OSStatus GetMenuItemModifiers(MenuRef, MenuItemIndex, UInt8 *);
+extern OSStatus SetMenuItemModifiers(MenuRef, MenuItemIndex, UInt8);
+extern OSStatus SetMenuItemIndent(MenuRef, MenuItemIndex, UInt32);
+extern OSStatus GetMenuItemHierarchicalMenu(MenuRef, MenuItemIndex, MenuRef *);
+extern OSStatus SetMenuItemHierarchicalMenu(MenuRef, MenuItemIndex, MenuRef);
+extern Boolean IsMenuItemEnabled(MenuRef, MenuItemIndex);
+extern OSStatus GetMenuAttributes(MenuRef, MenuAttributes *);
+extern OSStatus ChangeMenuAttributes(MenuRef, MenuAttributes, MenuAttributes);
+extern OSStatus ChangeMenuItemAttributes(MenuRef, MenuItemIndex, MenuItemAttributes, MenuItemAttributes);
+extern ItemCount CountMenuItems(MenuRef);
+extern OSStatus SetMenuTitleWithCFString(MenuRef, CFStringRef);
+extern OSStatus InsertMenuItemTextWithCFString(MenuRef, CFStringRef, MenuItemIndex, MenuItemAttributes, MenuCommand);
+extern OSStatus AppendMenuItemTextWithCFString(MenuRef, CFStringRef, MenuItemAttributes, MenuCommand, MenuItemIndex *);
+extern OSStatus SetMenuItemTextWithCFString(MenuRef, MenuItemIndex, CFStringRef);
+extern OSStatus DeleteMenuItems(MenuRef, MenuItemIndex, ItemCount);
+extern OSStatus SetMenuItemProperty(MenuRef, MenuItemIndex, OSType, OSType, ByteCount, const void *);
+extern OSStatus GetMenuItemProperty(MenuRef, MenuItemIndex, OSType, OSType, ByteCount, ByteCount *, void *);
+extern OSStatus RemoveMenuItemProperty(MenuRef, MenuItemIndex, OSType, OSType);
+extern MenuRef AcquireRootMenu(void);
+extern OSStatus SetRootMenu(MenuRef);
+extern EventTargetRef GetMenuEventTarget(MenuRef);
+extern void InsertMenu(MenuRef, MenuID);
+extern void DeleteMenu(MenuID);
+extern MenuRef GetMenuHandle(MenuID);

@@ -5,7 +5,7 @@
 #include <pthread.h>
 #include <stdlib.h>
 #include <string.h>
-#include "CarbonEvents.h"
+#include "Targets.h"
 
 #define LOCK() pthread_mutex_lock(&lock)
 #define UNLOCK() pthread_mutex_unlock(&lock)
@@ -175,8 +175,7 @@ struct OpaqueEventHandlerRef {
 	Boolean removed;
 };
 
-struct OpaqueEventTargetRef { struct OpaqueEventHandlerRef *handlers; };
-static struct OpaqueEventTargetRef application, dispatcher, monitor;
+static struct OpaqueEventTargetRef application, dispatcher = { .parent = &application, .forwards = true }, monitor;
 
 EventTargetRef GetApplicationEventTarget(void) { return &application; }
 EventTargetRef GetEventDispatcherTarget(void) { return &dispatcher; }
@@ -214,6 +213,11 @@ static void releaseHandler(EventHandlerRef h)	// locked
 	if (--h->refs) return;
 	free(h->types);
 	free(h);
+}
+
+void HITargetRemoveHandlers(EventTargetRef target)
+{
+	while (target->handlers) RemoveEventHandler(target->handlers);
 }
 
 OSStatus RemoveEventHandler(EventHandlerRef h)
@@ -269,14 +273,18 @@ struct OpaqueEventHandlerCallRef {
 	size_t count, at, reached;		// at: the next one to call; reached: past the furthest one called
 };
 
-static size_t collect(EventTargetRef t, EventRef e, EventHandlerRef *out)	// locked
+// the handlers of a target and of those above it that want the event
+static size_t collect(EventTargetRef t, EventRef e, OptionBits options, EventHandlerRef *out)	// locked
 {
 	size_t n = 0;
-	for (EventHandlerRef h = t->handlers; h; h = h->next)
-		if (wants(h, e)) {
-			if (out) h->refs++, out[n] = h;
-			n++;
-		}
+	while (t) {
+		for (EventHandlerRef h = t->handlers; h; h = h->next)
+			if (wants(h, e)) {
+				if (out) h->refs++, out[n] = h;
+				n++;
+			}
+		t = t->forwards || !(options & kEventTargetDontPropagate) ? t->parent : NULL;
+	}
 	return n;
 }
 
@@ -308,12 +316,9 @@ OSStatus SendEventToEventTargetWithOptions(EventRef e, EventTargetRef target, Op
 	if (!target) return paramErr;
 	if (!e) return eventNotHandledErr;
 	LOCK();
-	// the dispatcher hands what it does not handle to the application (even with kEventTargetDontPropagate)
-	EventTargetRef second = target == &dispatcher ? &application : NULL;
-	size_t n = collect(target, e, NULL) + (second ? collect(second, e, NULL) : 0);
+	size_t n = collect(target, e, options, NULL);
 	EventHandlerRef chain[n ? n : 1];
-	size_t k = collect(target, e, chain);
-	if (second) collect(second, e, chain + k);
+	collect(target, e, options, chain);
 	UNLOCK();
 	struct OpaqueEventHandlerCallRef ref = { chain, n, 0, 0 };
 	OSStatus r = eventNotHandledErr;

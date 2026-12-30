@@ -18,6 +18,10 @@ typedef struct {
 extern CFTypeID _CFRuntimeRegisterClass(const CFRuntimeClass *);
 extern CFTypeRef _CFRuntimeCreateInstance(CFAllocatorRef, CFTypeID, CFIndex, unsigned char *);
 
+#ifndef __HITOOLBOX__
 typedef struct __TISInputSource *TISInputSourceRef;
+#endif
 #include <MacTypes.h>
+#ifndef __MACERRORS__
 enum { paramErr = -50 };	// MacErrors.h (CarbonCore)
+#endif

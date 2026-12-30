@@ -1,0 +1,143 @@
+== create
+  CreateNewMenu(100, 0, &m) -> 0
+ new: id=100 title= attr=0 items=0 refs=1 enabled=1
+  SetMenuTitleWithCFString(m, CFSTR("File")) -> 0
+  InsertMenuItemTextWithCFString(m, CFSTR("New"), 0, 0, 'new ') -> 0
+  InsertMenuItemTextWithCFString(m, CFSTR("Close"), 1, kMenuItemAttrDisabled, 'clos') -> 0
+  InsertMenuItemTextWithCFString(m, CFSTR("Open"), 1, 0, 'open') -> 0
+  InsertMenuItemTextWithCFString(m, CFSTR("-dash"), 100, kMenuItemAttrSeparator, 0) -> 0
+  AppendMenuItemTextWithCFString(m, CFSTR("Last"), 0, 'last', &ix) -> 0
+  appended at 5
+  AppendMenuItemTextWithCFString(m, NULL, 0, 0, &ix) -> 0
+  InsertMenuItemTextWithCFString(m, CFSTR("Neg"), -1, 0, 0) -> 0
+ filled: id=100 title=File attr=0 items=7 refs=1 enabled=1
+  item 1: text=0:New cmd=1852143392 attr=0:0 enabled=1 key=0 vkey=0 mods=0 mark=0 sub=0
+  item 2: text=0:Open cmd=1869636974 attr=0:0 enabled=1 key=0 vkey=0 mods=0 mark=0 sub=0
+  item 3: text=0:Close cmd=1668050803 attr=0:0x1 enabled=0 key=0 vkey=0 mods=0 mark=0 sub=0
+  item 4: text=0:-dash cmd=0 attr=0:0x41 enabled=0 key=0 vkey=0 mods=0 mark=0 sub=0
+  item 5: text=0:Last cmd=1818325876 attr=0:0 enabled=1 key=0 vkey=0 mods=0 mark=0 sub=0
+  item 6: text=0: cmd=0 attr=0:0 enabled=1 key=0 vkey=0 mods=0 mark=0 sub=0
+  item 7: text=0:Neg cmd=0 attr=0:0 enabled=1 key=0 vkey=0 mods=0 mark=0 sub=0
+== items
+  disabled 1: 0
+  enabled 1: 1
+  menu disabled: menu=0 item1=1
+  out of range enabled=0
+  SetMenuItemCommandID(m, 1, 'NEW!') -> 0
+  SetMenuItemCommandID(m, 77, 'NEW!') -> -50
+  SetMenuItemCommandKey(m, 1, false, 'n') -> 0
+  SetMenuItemCommandKey(m, 2, false, 'O') -> 0
+  SetMenuItemCommandKey(m, 3, true, 0x0d) -> 0
+  SetMenuItemModifiers(m, 2, kMenuShiftModifier | kMenuOptionModifier) -> 0
+  SetMenuItemKeyGlyph(m, 3, 0x17) -> 0
+  SetMenuItemIndent(m, 3, 2) -> 0
+  SetMenuItemTextWithCFString(m, 3, CFSTR("Close All")) -> 0
+  SetMenuItemTextWithCFString(m, 77, CFSTR("x")) -> -50
+  SetMenuItemTextWithCFString(m, 0, CFSTR("x")) -> -50
+  GetMenuItemCommandID(m, 77, &c) -> -50
+  ChangeMenuItemAttributes(m, 1, kMenuItemAttrHidden, 0) -> 0
+  ChangeMenuItemAttributes(m, 2, kMenuItemAttrDisabled, 0) -> 0
+  ChangeMenuItemAttributes(m, 3, 0, kMenuItemAttrDisabled) -> 0
+  ChangeMenuItemAttributes(m, 77, kMenuItemAttrHidden, 0) -> -50
+  ChangeMenuAttributes(m, kMenuAttrAutoDisable, 0) -> 0
+ changed: id=100 title=File attr=0x4 items=7 refs=1 enabled=1
+  item 1: text=0:New cmd=1313167137 attr=0:0x20 enabled=1 key=110 vkey=0 mods=0 mark=18 sub=0
+  item 2: text=0:Open cmd=1869636974 attr=0:0x1 enabled=0 key=79 vkey=0 mods=3 mark=42 sub=0
+  item 3: text=0:Close All cmd=1668050803 attr=0:0x400 enabled=1 key=0 vkey=13 mods=0 mark=0 sub=0
+  item 4: text=0:-dash cmd=0 attr=0:0x41 enabled=0 key=0 vkey=0 mods=0 mark=0 sub=0
+  item 5: text=0:Last cmd=1818325876 attr=0:0 enabled=1 key=0 vkey=0 mods=0 mark=0 sub=0
+  item 6: text=0: cmd=0 attr=0:0 enabled=1 key=0 vkey=0 mods=0 mark=0 sub=0
+  item 7: text=0:Neg cmd=0 attr=0:0 enabled=1 key=0 vkey=0 mods=0 mark=0 sub=0
+  ChangeMenuItemAttributes(m, 1, 0, kMenuItemAttrHidden) -> 0
+  ChangeMenuAttributes(m, 0, kMenuAttrAutoDisable) -> 0
+== properties
+  SetMenuItemProperty(m, 2, 'pear', 'numb', sizeof v, &v) -> 0
+  GetMenuItemProperty(m, 2, 'pear', 'numb', sizeof o, &as, &o) -> 0
+  value=41 size=4
+  GetMenuItemProperty(m, 2, 'pear', 'numb', sizeof h, &as, &h) -> 0
+  short=41 size=4
+  GetMenuItemProperty(m, 2, 'pear', 'numb', 0, &as, NULL) -> -50
+  SetMenuItemProperty(m, 2, 'pear', 'numb', sizeof v, &v) -> 0
+  replaced=43
+  GetMenuItemProperty(m, 1, 'pear', 'numb', sizeof o, &as, &o) -> -5604
+  GetMenuItemProperty(m, 2, 'othr', 'numb', sizeof o, &as, &o) -> -5604
+  SetMenuItemProperty(m, 0, 'pear', 'menu', sizeof v, &v) -> 0
+  GetMenuItemProperty(m, 0, 'pear', 'menu', sizeof o, NULL, &o) -> 0
+  on the menu=43
+  SetMenuItemProperty(m, 77, 'pear', 'numb', sizeof v, &v) -> -50
+  RemoveMenuItemProperty(m, 2, 'pear', 'numb') -> 0
+  RemoveMenuItemProperty(m, 2, 'pear', 'numb') -> -5604
+  GetMenuItemProperty(m, 2, 'pear', 'numb', sizeof o, &as, &o) -> -5604
+== submenu and delete
+  CreateNewMenu(101, 0, &s) -> 0
+  SetMenuItemHierarchicalMenu(m, 2, s) -> 0
+  sub refs=2
+ with submenu: id=100 title=File attr=0 items=7 refs=1 enabled=1
+  item 1: text=0:New cmd=1313167137 attr=0:0 enabled=1 key=110 vkey=0 mods=0 mark=18 sub=0
+  item 2: text=0:Open cmd=1869636974 attr=0:0x1 enabled=0 key=79 vkey=0 mods=3 mark=42 sub=101
+  item 3: text=0:Close All cmd=1668050803 attr=0:0x400 enabled=1 key=0 vkey=13 mods=0 mark=0 sub=0
+  item 4: text=0:-dash cmd=0 attr=0:0x41 enabled=0 key=0 vkey=0 mods=0 mark=0 sub=0
+  item 5: text=0:Last cmd=1818325876 attr=0:0 enabled=1 key=0 vkey=0 mods=0 mark=0 sub=0
+  item 6: text=0: cmd=0 attr=0:0 enabled=1 key=0 vkey=0 mods=0 mark=0 sub=0
+  item 7: text=0:Neg cmd=0 attr=0:0 enabled=1 key=0 vkey=0 mods=0 mark=0 sub=0
+  SetMenuItemHierarchicalMenu(m, 2, NULL) -> 0
+  sub refs=1
+  SetMenuItemHierarchicalMenu(m, 2, s) -> 0
+  sub refs after item deleted=1
+  DeleteMenuItems(m, 1, 2) -> 0
+  DeleteMenuItems(m, 77, 1) -> -50
+  DeleteMenuItems(m, 2, 100) -> -50
+ after deleting: id=100 title=File attr=0 items=4 refs=1 enabled=1
+  item 1: text=0:-dash cmd=0 attr=0:0x41 enabled=0 key=0 vkey=0 mods=0 mark=0 sub=0
+  item 2: text=0:Last cmd=1818325876 attr=0:0 enabled=1 key=0 vkey=0 mods=0 mark=0 sub=0
+  item 3: text=0: cmd=0 attr=0:0 enabled=1 key=0 vkey=0 mods=0 mark=0 sub=0
+  item 4: text=0:Neg cmd=0 attr=0:0 enabled=1 key=0 vkey=0 mods=0 mark=0 sub=0
+== retain
+  refs=2
+  refs=1
+  typeName=HIObject
+== root menu
+  root at start: some
+ root at start: id=-20484 title= attr=0 items=0 refs=2 enabled=1
+  SetRootMenu(bar) -> 0
+  root same=1 refs=3
+  SetRootMenu(NULL) -> -5623
+  refs=2
+== menu events
+  target=1 stable=1 distinct=1
+    menu handler kind=1
+    app handler kind=1
+  SendEventToEventTarget(e, t) -> -9874
+    app handler kind=1
+  SendEventToEventTarget(e, GetEventDispatcherTarget()) -> -9874
+    menu handler kind=1
+  SendEventToEventTargetWithOptions(e, t, kEventTargetDontPropagate) -> -9874
+== menu list
+  before insert: 0
+  inserted: 1 refs=2
+  inserted again: refs=2
+  submenu list: 1
+  deleted: gone refs=1
+== more
+  attr at creation=0x4
+  SetMenuItemCommandKey(l, 1, true, 0x0d) -> 0
+  SetMenuItemCommandKey(l, 1, false, 'q') -> 0
+ virtual then character: id=300 title= attr=0x4 items=1 refs=1 enabled=1
+  item 1: text=0:a cmd=0 attr=0:0x400 enabled=1 key=113 vkey=13 mods=0 mark=0 sub=0
+  SetMenuItemCommandKey(l, 9, false, 'q') -> -50
+  SetMenuItemModifiers(l, 9, 1) -> -50
+  SetMenuItemKeyGlyph(l, 9, 1) -> -50
+  SetMenuItemIndent(l, 9, 1) -> -50
+  SetMenuItemHierarchicalMenu(l, 9, NULL) -> -50
+  SetMenuItemTextWithCFString(l, 1, NULL) -> -50
+  SetMenuTitleWithCFString(l, NULL) -> -50
+  InsertMenuItemTextWithCFString(NULL, CFSTR("a"), 0, 0, 0) -> -5623
+  GetMenuItemProperty(l, 1, 'pear', 'numb', sizeof o2, NULL, NULL) -> -50
+  GetMenuItemProperty(l, 1, 'pear', 'numb', 0, NULL, &o2) -> 0
+  SetMenuItemProperty(l, 1, 'pear', 'zero', 0, &w) -> 0
+  SetMenuItemProperty(l, 1, 'pear', 'null', 4, NULL) -> -50
+ unchecked: id=300 title= attr=0x4 items=1 refs=1 enabled=1
+  item 1: text=0:a cmd=0 attr=0:0x400 enabled=1 key=113 vkey=13 mods=0 mark=0 sub=0
+== dispose
+  m refs=2
+done
