@@ -1,6 +1,7 @@
 /* kbprobe: what Apple's TIS / UCKeyTranslate answer for a keyboard layout.
  *   kbprobe list                      every keyboard layout input source (id, name, uchr size)
  *   kbprobe register FILE             TISRegisterInputSource of a .keylayout file (then dump / list see it in the same process only after this call)
+ *   kbprobe uchr FILE [KBDTYPE]       transcript of a uchr file (tools/uchr.py) through Apple's UCKeyTranslate
  *   kbprobe dump ID [KBDTYPE]         transcript of ID: one line per (state, modifiers, key) that produces text or a dead key
  * The transcript is the evidence our .keylayout files are compared with (tools/kl_eval.py).  Build on a Mac:
  *   clang -O1 -Wall kbprobe.c -framework Carbon -framework CoreFoundation -o kbprobe */
@@ -43,12 +44,30 @@ static int do_list(void)
 	return 0;
 }
 
+static int dump_data(const char *id, CFDataRef d, int kbd);
+
 static int do_dump(const char *id, int kbd)
 {
 	TISInputSourceRef s = find(id);
 	if (!s) { fprintf(stderr, "no input source %s\n", id); return 1; }
 	CFDataRef d = TISGetInputSourceProperty(s, kTISPropertyUnicodeKeyLayoutData);
 	if (!d) { fprintf(stderr, "%s has no uchr\n", id); return 1; }
+	return dump_data(id, d, kbd);
+}
+
+static int do_uchr(const char *path, int kbd)
+{
+	FILE *f = fopen(path, "rb");
+	if (!f) { perror(path); return 1; }
+	CFMutableDataRef d = CFDataCreateMutable(NULL, 0);
+	UInt8 b[4096];
+	for (size_t n; (n = fread(b, 1, sizeof b, f)) > 0;) CFDataAppendBytes(d, b, n);
+	fclose(f);
+	return dump_data(path, d, kbd);
+}
+
+static int dump_data(const char *id, CFDataRef d, int kbd)
+{
 	const UCKeyboardLayout *kl = (const UCKeyboardLayout *)CFDataGetBytePtr(d);
 	printf("# layout %s kbdtype %d uchr %ld bytes\n", id, kbd, (long)CFDataGetLength(d));
 	/* states: 0 = no dead key; a dead state number is whatever Apple returns (stable inside one run) */
@@ -91,6 +110,7 @@ int main(int argc, char **argv)
 {
 	if (argc >= 3 && !strcmp(argv[1], "register")) return do_register(argv[2]);
 	if (argc >= 2 && !strcmp(argv[1], "list")) return do_list();
+	if (argc >= 3 && !strcmp(argv[1], "uchr")) return do_uchr(argv[2], argc > 3 ? atoi(argv[3]) : 40);
 	if (argc >= 3 && !strcmp(argv[1], "dump")) return do_dump(argv[2], argc > 3 ? atoi(argv[3]) : 40);
 	fprintf(stderr, "usage: kbprobe list | dump ID [KBDTYPE]\n");
 	return 2;
