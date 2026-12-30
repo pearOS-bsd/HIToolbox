@@ -1,0 +1,15 @@
+# imported by the Mach-O files of a pearOS image (ISO dv26, 185 files; only TextInputMenuAgent imports any)
+# tools/imports.py --exports <HIToolbox exports> <mounted image>
+_TISCreateInputSourceList
+_TISGetInputSourceProperty
+_TISSelectInputSource
+_kTISCategoryKeyboardInputSource
+_kTISNotifyEnabledKeyboardInputSourcesChanged
+_kTISNotifySelectedKeyboardInputSourceChanged
+_kTISPropertyInputSourceCategory
+_kTISPropertyInputSourceID
+_kTISPropertyInputSourceIsEnabled
+_kTISPropertyInputSourceIsSelectCapable
+_kTISPropertyInputSourceIsSelected
+_kTISPropertyInputSourceLanguages
+_kTISPropertyLocalizedName

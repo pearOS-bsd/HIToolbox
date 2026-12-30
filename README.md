@@ -2,7 +2,7 @@
 
 HIToolbox, HIServices, ApplicationServices: menus, events, Carbon pieces between AppKit and the window server.
 
-**Status: planned** — this repository is empty until the work starts.  It is one piece of a cache of our own for pearOS (see `docs/development/CACHE-LIBRARIES.md` in https://github.com/pearOS-bsd/docs).
+**Status: started** — the Text Input Sources with our own keyboard layouts ([docs/TIS.md](docs/TIS.md)); far from a replacement of Apple's ([docs/SYMBOLS.md](docs/SYMBOLS.md)), so nothing loads it by default.  It is one piece of a cache of our own for pearOS (see `docs/development/CACHE-LIBRARIES.md` in https://github.com/pearOS-bsd/docs).
 
 Source: our own.
 

@@ -1,0 +1,30 @@
+name: text input sources
+# Our HIToolbox (Text Input Sources, our keyboard layouts) against Apple's on a macOS runner
+on:
+  push:
+    branches: [main, 'feat/**']
+    paths: ['src/**', 'test/**', 'tools/**', 'symbols/**', 'keylayout/**', 'build.sh', '.github/workflows/tis.yml']
+  workflow_dispatch:
+jobs:
+  mac:
+    runs-on: macos-26-intel
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - run: sh test/run.sh "$RUNNER_TEMP/w"
+      - name: Coverage of what others import from HIToolbox
+        run: NM=nm sh tools/coverage.sh "$RUNNER_TEMP/w/out/HIToolbox.framework/Versions/A/HIToolbox" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Every symbol the pearOS image imports is exported
+        run: |
+          nm -gU "$RUNNER_TEMP/w/out/HIToolbox.framework/Versions/A/HIToolbox" | awk '{print $NF}' | sort -u > "$RUNNER_TEMP/ours"
+          missing=$(grep -v '^#' symbols/image.txt | sort | comm -23 - "$RUNNER_TEMP/ours")
+          [ -z "$missing" ] || { echo "$missing"; exit 1; }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: tis, path: '${{ runner.temp }}/w/*.txt' }
+  uchr:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          for n in US ABC Romanian German; do python3 tools/uchr.py keylayout/layouts/$n.keylayout "$RUNNER_TEMP/$n.uchr"; test -s "$RUNNER_TEMP/$n.uchr"; done
