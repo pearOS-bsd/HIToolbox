@@ -1,5 +1,5 @@
-name: text input sources
-# Our HIToolbox (Text Input Sources, our keyboard layouts) against Apple's on a macOS runner
+name: HIToolbox
+# Our HIToolbox (Text Input Sources, Carbon events, menus) against Apple's on a macOS runner
 on:
   push:
     branches: [main, 'feat/**']
