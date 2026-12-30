@@ -1,0 +1,216 @@
+== events
+  CreateEvent(NULL, 'pear', 7, 12.5, kEventAttributeUserEvent, &e) -> 0
+  class=pear kind=7 time=12.50 attrs=1 count=1
+  retain same=1 count=2
+  SetEventTime(e, 3.25) -> 0
+  time=3.25
+  time0 is now: 1
+  SetEventParameter(e, 'numb', typeSInt32, sizeof i, &i) -> 0
+  GetEventParameter(e, 'numb', typeSInt32, &at, sizeof oi, &as, &oi) -> 0
+  value=-5 type=long size=4
+  GetEventParameter(e, 'none', typeSInt32, &at, sizeof oi, &as, &oi) -> -9870
+  GetEventParameter(e, 'numb', typeWildCard, &at, sizeof oi, &as, &oi) -> -50
+  wildcard type=.... size=0
+  GetEventParameter(e, 'numb', typeSInt32, NULL, 0, &as, NULL) -> 0
+  size only=4
+  GetEventParameter(e, 'numb', typeSInt32, NULL, sizeof sh, &as, &sh) -> 0
+  short buffer: size=4 got=-5
+  GetEventParameter(e, 'numb', typeIEEE32BitFloatingPoint, &at, sizeof f, &as, &f) -> 0
+  float=-5.0 at=sing
+  GetEventParameter(e, 'numb', typeIEEE64BitFloatingPoint, NULL, sizeof d, NULL, &d) -> 0
+  double=-5.0
+  GetEventParameter(e, 'numb', typeUInt32, NULL, sizeof u, NULL, &u) -> -1700
+  GetEventParameter(e, 'numb', typeSInt64, NULL, sizeof q, NULL, &q) -> 0
+  int64=-5
+  GetEventParameter(e, 'numb', typeSInt16, NULL, sizeof h, NULL, &h) -> 0
+  int16=-5
+  GetEventParameter(e, 'numb', typeBoolean, NULL, sizeof bo, NULL, &bo) -> -1700
+  GetEventParameter(e, 'numb', typeUTF8Text, NULL, sizeof str, &as, str) -> 0
+  SetEventParameter(e, 'pnt ', typeHIPoint, sizeof p, &p) -> 0
+  GetEventParameter(e, 'pnt ', typeHIPoint, NULL, sizeof op, &as, &op) -> 0
+  hipoint=3.5,-2.0 size=16
+  GetEventParameter(e, 'pnt ', typeQDPoint, &at, sizeof qd, &as, &qd) -> 0
+  qdpoint h=3 v=-2 at=QDpt
+  SetEventParameter(e, 'numb', typeSInt32, sizeof i, &i) -> 0
+  replaced=9
+  RemoveEventParameter(e, 'numb') -> 0
+  RemoveEventParameter(e, 'numb') -> 0
+  GetEventParameter(e, 'numb', typeSInt32, NULL, sizeof oi, NULL, &oi) -> -9870
+  SetEventParameter(e, 'emp ', typeData, 0, NULL) -> -50
+  GetEventParameter(e, 'emp ', typeData, NULL, 0, &as, NULL) -> -9870
+  empty size=4
+  copy: same=0 class=pear kind=7 time=3.25 attrs=1 count=1 param=42
+  copyAs: class=othr kind=9 param 0=42
+== coercions
+  GetEventParameter(e, 'numb', typeUInt32, NULL, sizeof u, NULL, &u) -> 0
+  uint=42
+  GetEventParameter(e, 'numb', typeBoolean, NULL, sizeof bo, NULL, &bo) -> -1700
+  GetEventParameter(e, 'numb', typeBoolean, NULL, sizeof bo, NULL, &bo) -> 0
+  bool=1
+  GetEventParameter(e, 'numb', typeUTF8Text, &at, sizeof str, &as, str) -> 0
+  utf8=-5 size=2 at=utf8
+  GetEventParameter(e, 'numb', typeWildCard, &at, 0, &as, NULL) -> 0
+  query type=long size=4
+  GetEventParameter(e, 'numb', typeSInt32, NULL, 0, NULL, NULL) -> -50
+  GetEventParameter(e, 'numb', typeSInt32, NULL, 0, NULL, &oi) -> -50
+  GetEventParameter(e, 'pnt ', typeQDPoint, NULL, sizeof qd, NULL, &qd) -> 0
+  qdpoint h=-2 v=4464
+  GetEventParameter(e, 'pnt ', typeHIPoint, &at, sizeof op, &as, &op) -> 0
+  hipoint=12.0,11.0 at=hipt size=16
+  GetEventParameter(e, 'siz ', typeHIPoint, NULL, sizeof op, NULL, &op) -> -1700
+  GetEventParameter(e, 'cfst', typeCFStringRef, NULL, sizeof got, NULL, &got) -> 0
+  same string=1
+  SetEventParameter(NULL, 'numb', typeSInt32, sizeof i, &i) -> -50
+  null event: class=0 kind=0
+== handlers
+  targets app=1 disp=1 mon=1 distinct=1 stable=1
+  app, no handler:
+  app, no handler -> -9874
+  InstallEventHandler(app, handler, 2, t12, (void *)0, &h1) -> 0
+  app, one, not handled:
+    app1 kind=1
+  app, one, not handled -> -9874
+  app, one, handled:
+    app1 kind=1
+  app, one, handled -> 0
+  app, one, error:
+    app1 kind=1
+  app, one, error -> -1234
+  app, other kind:
+  app, other kind -> -9874
+  InstallEventHandler(app, handler, 2, t12, (void *)1, &h2) -> 0
+  two, newest passes:
+    app2 kind=1
+    app1 kind=1
+  two, newest passes -> 0
+  two, newest handles:
+    app2 kind=1
+  two, newest handles -> 0
+  two, newest errs:
+    app2 kind=1
+  two, newest errs -> -77
+  two, newest calls next then noErr:
+    app2 kind=1 next:
+    app1 kind=1
+    app2 next -> 0
+  two, newest calls next then noErr -> 0
+  two, newest returns next's answer:
+    app2 kind=1 next:
+    app1 kind=1
+    app2 next -> -9874
+  two, newest returns next's answer -> -9874
+  InstallEventHandler(app, handler, 2, t12, (void *)0, &hx) -> -9866
+  InstallEventHandler(app, handler, 1, t3, (void *)0, &hx) -> -9866
+  InstallEventHandler(app, other, 0, NULL, (void *)0, &hx) -> 0
+  after other with no types:
+    app2 kind=1
+  after other with no types -> 0
+  AddEventTypesToHandler(h2, 1, t3) -> 0
+  added type:
+    app2 kind=3
+  added type -> -9874
+  RemoveEventTypesFromHandler(h2, 1, t3) -> 0
+  removed type:
+  removed type -> -9874
+  RemoveEventTypesFromHandler(h2, 1, t3) -> 0
+  AddEventTypesToHandler(h2, 2, t12) -> 0
+  RemoveEventTypesFromHandler(h2, 1, t12) -> 0
+  kind 1 after add twice, remove once:
+    app2 kind=1
+    app1 kind=1
+  kind 1 after add twice, remove once -> 0
+  AddEventTypesToHandler(h2, 1, t12) -> 0
+  InstallEventHandler(disp, handler, 2, t12, (void *)2, &hd) -> 0
+  disp handler, send to disp:
+    disp1 kind=1
+    app2 kind=1
+    app1 kind=1
+  disp handler, send to disp -> 0
+  disp handler, send to app:
+    app2 kind=1
+    app1 kind=1
+  disp handler, send to app -> 0
+  disp handles, send to disp:
+    disp1 kind=1
+  disp handles, send to disp -> 0
+  RemoveEventHandler(hd) -> 0
+  disp without handler:
+    app2 kind=1
+    app1 kind=1
+  disp without handler -> 0
+  InstallEventHandler(mon, handler, 2, t12, (void *)3, &hm) -> 0
+  monitor installed, send to app:
+    app2 kind=1
+    app1 kind=1
+  monitor installed, send to app -> 0
+  send to monitor:
+    mon1 kind=1
+  send to monitor -> 0
+  RemoveEventHandler(hm) -> 0
+  options:
+    app2 kind=1
+  SendEventToEventTargetWithOptions(e, disp, kEventTargetDontPropagate) -> 0
+    app2 kind=1
+    app1 kind=1
+  SendEventToEventTargetWithOptions(e, app, kEventTargetSendToAllHandlers) -> 0
+    app2 kind=1
+    app1 kind=1
+  SendEventToEventTargetWithOptions(e, app, kEventTargetSendToAllHandlers) -> -9874
+    app2 kind=1
+    app1 kind=1
+  SendEventToEventTargetWithOptions(e, app, kEventTargetSendToAllHandlers) -> 0
+    app2 kind=1
+    app1 kind=1
+  SendEventToEventTargetWithOptions(e, app, kEventTargetSendToAllHandlers) -> 0
+    app2 kind=1
+    app1 kind=1
+  SendEventToEventTargetWithOptions(e, app, kEventTargetSendToAllHandlers) -> -77
+    app2 kind=1
+    app1 kind=1
+  SendEventToEventTargetWithOptions(e, app, kEventTargetSendToAllHandlers) -> -77
+  SendEventToEventTarget(NULL, app) -> -9874
+  SendEventToEventTarget(e, NULL) -> -50
+  RemoveEventHandler(h2) -> 0
+  after removing the newest:
+    app1 kind=1
+  after removing the newest -> 0
+  RemoveEventHandler(h1) -> 0
+  after removing all but other:
+  after removing all but other -> -9874
+== queue
+  main=current=1 loop main=current=1
+  any type order: 3 5 1 4 2 6
+  PostEventToQueue(q, e, kEventPriorityStandard) -> 0
+  count after post=2 queued=1
+  PostEventToQueue(q, e, kEventPriorityStandard) -> -9860
+  find 4: 4 count=1 queued=6
+  find 9: (null)
+  ReceiveNextEvent(2, t, 0, false, &g) -> 0
+  peek=3 count=1 queued=6
+  ReceiveNextEvent(2, t, 0, true, &g) -> 0
+  pull=3 count=1 queued=5
+  RemoveEventFromQueue(q, f) -> 0
+  RemoveEventFromQueue(q, f) -> -9877
+  FlushEventsMatchingListFromQueue(q, 1, five) -> 0
+  FlushSpecificEventsFromQueue(q, isKind, (void *)6) -> 0
+  rest: count=2 order 1 2
+  FlushEventQueue(q) -> 0
+  queued=0
+  ReceiveNextEvent(2, t, 0.3, true, &g) -> -9875
+  waited=1
+  ReceiveNextEvent(2, t, kEventDurationNoWait, true, &g) -> -9875
+== loop
+  RunCurrentEventLoop(0.2) -> -9875
+  InstallEventLoopTimer(l, 0.05, 0.05, tick, (void *)1, &timer) -> 0
+  RunCurrentEventLoop(2.0) -> -9876
+  fired=3
+  RemoveEventLoopTimer(timer) -> 0
+  InstallEventLoopTimer(l, 0.05, 0, tick, NULL, &timer) -> 0
+  one shot fired=1
+  SetEventLoopTimerNextFireTime(timer, 0.05) -> 0
+  rearmed fired=2
+  RemoveEventLoopTimer(timer) -> 0
+    handler got 1
+    handler got 2
+  application loop returned
+done

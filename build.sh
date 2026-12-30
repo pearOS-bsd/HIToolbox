@@ -1,11 +1,12 @@
 #!/bin/sh
 # HIToolbox.framework (Mach-O), built on a Mac:  sh build.sh OUTDIR
-# So far only the Text Input Sources of HIToolbox (docs/TIS.md): NOT a replacement of Apple's yet (docs/SYMBOLS.md).
+# So far the Text Input Sources and the core of the Carbon Event Manager (docs/TIS.md, docs/EVENTS.md): NOT a replacement of Apple's yet (docs/SYMBOLS.md).
 set -e
 out="${1:?output directory}"; D="$(cd "$(dirname "$0")" && pwd)"
 V="$out/HIToolbox.framework/Versions/A"
 mkdir -p "$V/Resources"
-clang ${ARCHS:--arch x86_64} -mmacosx-version-min=14.0 -O1 -Wall -Werror -dynamiclib "$D/src/tis/TextInputSources.c" -framework CoreFoundation \
+clang ${ARCHS:--arch x86_64} -mmacosx-version-min=14.0 -O1 -Wall -Werror -dynamiclib "$D/src/tis/TextInputSources.c" "$D/src/events/CarbonEvents.c" \
+	-framework CoreFoundation -framework CoreServices \
 	-install_name /System/Library/Frameworks/Carbon.framework/Versions/A/Frameworks/HIToolbox.framework/Versions/A/HIToolbox \
 	-compatibility_version 1 -current_version 1 -o "$V/HIToolbox"
 cp "$D/src/tis/Layouts.plist" "$V/Resources/"

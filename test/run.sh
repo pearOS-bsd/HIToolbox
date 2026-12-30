@@ -12,6 +12,9 @@ V="$W/out/HIToolbox.framework/Versions/A"
 clang -w -arch x86_64 "$D/test/tisprobe.c" "$V/HIToolbox" -framework CoreFoundation -o "$W/tisprobe"
 install_name_tool -change /System/Library/Frameworks/Carbon.framework/Versions/A/Frameworks/HIToolbox.framework/Versions/A/HIToolbox "$V/HIToolbox" "$W/tisprobe"
 otool -L "$W/tisprobe"
+# the event probe the same way: our library in the place of Carbon's
+clang -w -arch x86_64 "$D/test/evprobe.c" "$V/HIToolbox" -framework CoreFoundation -framework CoreServices -o "$W/evprobe"
+install_name_tool -change /System/Library/Frameworks/Carbon.framework/Versions/A/Frameworks/HIToolbox.framework/Versions/A/HIToolbox "$V/HIToolbox" "$W/evprobe"
 clang -w "$D/keylayout/probe/kbprobe.c" -framework Carbon -framework CoreFoundation -o "$W/kbprobe"
 had=no
 if defaults export com.apple.HIToolbox "$W/before.plist"; then had=yes; fi
@@ -34,4 +37,6 @@ for n in US ABC Romanian German; do
 	echo "uchr $n:"
 	python3 "$D/keylayout/tools/keylayout.py" diff "$D/keylayout/test/apple/$n.txt" "$W/$n.txt" --pear || rc=1
 done
+"$W/evprobe" > "$W/ev.txt"
+diff "$D/test/apple/evprobe-vm.txt" "$W/ev.txt" && echo "Carbon events: same as Apple's ($(wc -l < "$W/ev.txt") lines)" || rc=1
 exit $rc
