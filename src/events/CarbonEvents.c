@@ -5,6 +5,7 @@
 #include <pthread.h>
 #include <stdlib.h>
 #include <string.h>
+#include "EventInternal.h"
 #include "Targets.h"
 
 #define LOCK() pthread_mutex_lock(&lock)
@@ -12,22 +13,6 @@
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 
 // ---- events ----
-struct param {
-	struct param *next;
-	OSType name, type;
-	size_t size;
-	unsigned char data[];
-};
-
-struct OpaqueEventRef {
-	UInt32 cls, kind, attributes, refs;
-	EventTime time;
-	struct param *params;
-	struct OpaqueEventQueueRef *queue;	// not NULL while posted
-	struct OpaqueEventRef *next;		// in the queue
-	EventPriority priority;
-};
-
 EventTime GetCurrentEventTime(void)
 {
 	static mach_timebase_info_data_t tb;
@@ -57,6 +42,8 @@ void ReleaseEvent(EventRef e)
 {
 	if (!e || __atomic_sub_fetch(&e->refs, 1, __ATOMIC_ACQ_REL)) return;
 	for (struct param *p = e->params, *n; p; p = n) n = p->next, free(p);
+	if (e->cg) CFRelease(e->cg);
+	ReleaseEvent(e->sub);
 	free(e);
 }
 
@@ -149,6 +136,8 @@ EventRef CopyEventAs(CFAllocatorRef allocator, EventRef e, UInt32 cls, UInt32 ki
 	EventRef c = NULL;
 	if (!e || CreateEvent(allocator, cls, kind, e->time, e->attributes, &c)) return NULL;
 	c->time = e->time;
+	if (e->cg) c->cg = CFRetain(e->cg);
+	c->sub = RetainEvent(e->sub);
 	struct param **tail = &c->params;
 	for (struct param *p = e->params; p; p = p->next) {
 		struct param *q = malloc(sizeof *q + p->size);

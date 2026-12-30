@@ -1,0 +1,397 @@
+key a down
+  CreateEventWithCGEvent -> 0 event
+  event class 'keyb' kind 1 attributes 0x3 time 5.000
+    'kbdt' type 'magn' size 4 = 28 00 00 00
+    'kchr' type 'TEXT' size 1 = 00
+    'kcod' type 'magn' size 4 = 00 00 00 00
+    'kmod' type 'magn' size 4 = 00 00 00 00
+  record 1 what 3 message 0 when 300 modifiers 0
+  CopyEventCGEvent the same event type 10 flags 0 retain 3
+  copy has CGEvent: the same event
+key a up
+  CreateEventWithCGEvent -> 0 event
+  event class 'keyb' kind 3 attributes 0x3 time 5.000
+    'kbdt' type 'magn' size 4 = 28 00 00 00
+    'kchr' type 'TEXT' size 1 = 61
+    'kcod' type 'magn' size 4 = 00 00 00 00
+    'kmod' type 'magn' size 4 = 00 00 00 00
+  record 1 what 4 message 0x61 when 300 modifiers 0
+  CopyEventCGEvent the same event type 11 flags 0 retain 3
+  copy has CGEvent: the same event
+shift
+  CreateEventWithCGEvent -> 0 event
+  event class 'keyb' kind 1 attributes 0x3 time 5.000
+    'kbdt' type 'magn' size 4 = 28 00 00 00
+    'kchr' type 'TEXT' size 1 = 00
+    'kcod' type 'magn' size 4 = 00 00 00 00
+    'kmod' type 'magn' size 4 = 00 02 00 00
+  record 1 what 3 message 0 when 300 modifiers 0x200
+  CopyEventCGEvent the same event type 10 flags 0x20002 retain 3
+  copy has CGEvent: the same event
+right shift
+  CreateEventWithCGEvent -> 0 event
+  event class 'keyb' kind 1 attributes 0x3 time 5.000
+    'kbdt' type 'magn' size 4 = 28 00 00 00
+    'kchr' type 'TEXT' size 1 = 00
+    'kcod' type 'magn' size 4 = 00 00 00 00
+    'kmod' type 'magn' size 4 = 00 02 00 00
+  record 1 what 3 message 0 when 300 modifiers 0x200
+  CopyEventCGEvent the same event type 10 flags 0x20004 retain 3
+  copy has CGEvent: the same event
+control
+  CreateEventWithCGEvent -> 0 event
+  event class 'keyb' kind 1 attributes 0x3 time 5.000
+    'kbdt' type 'magn' size 4 = 28 00 00 00
+    'kchr' type 'TEXT' size 1 = 00
+    'kcod' type 'magn' size 4 = 00 00 00 00
+    'kmod' type 'magn' size 4 = 00 10 00 00
+  record 1 what 3 message 0 when 300 modifiers 0x1000
+  CopyEventCGEvent the same event type 10 flags 0x40001 retain 3
+  copy has CGEvent: the same event
+right control
+  CreateEventWithCGEvent -> 0 event
+  event class 'keyb' kind 1 attributes 0x3 time 5.000
+    'kbdt' type 'magn' size 4 = 28 00 00 00
+    'kchr' type 'TEXT' size 1 = 00
+    'kcod' type 'magn' size 4 = 00 00 00 00
+    'kmod' type 'magn' size 4 = 00 10 00 00
+  record 1 what 3 message 0 when 300 modifiers 0x1000
+  CopyEventCGEvent the same event type 10 flags 0x42000 retain 3
+  copy has CGEvent: the same event
+option
+  CreateEventWithCGEvent -> 0 event
+  event class 'keyb' kind 1 attributes 0x3 time 5.000
+    'kbdt' type 'magn' size 4 = 28 00 00 00
+    'kchr' type 'TEXT' size 1 = 00
+    'kcod' type 'magn' size 4 = 00 00 00 00
+    'kmod' type 'magn' size 4 = 00 08 00 00
+  record 1 what 3 message 0 when 300 modifiers 0x800
+  CopyEventCGEvent the same event type 10 flags 0x80020 retain 3
+  copy has CGEvent: the same event
+right option
+  CreateEventWithCGEvent -> 0 event
+  event class 'keyb' kind 1 attributes 0x3 time 5.000
+    'kbdt' type 'magn' size 4 = 28 00 00 00
+    'kchr' type 'TEXT' size 1 = 00
+    'kcod' type 'magn' size 4 = 00 00 00 00
+    'kmod' type 'magn' size 4 = 00 08 00 00
+  record 1 what 3 message 0 when 300 modifiers 0x800
+  CopyEventCGEvent the same event type 10 flags 0x80040 retain 3
+  copy has CGEvent: the same event
+command
+  CreateEventWithCGEvent -> 0 event
+  event class 'keyb' kind 1 attributes 0x3 time 5.000
+    'kbdt' type 'magn' size 4 = 28 00 00 00
+    'kchr' type 'TEXT' size 1 = 00
+    'kcod' type 'magn' size 4 = 00 00 00 00
+    'kmod' type 'magn' size 4 = 00 01 00 00
+  record 1 what 3 message 0 when 300 modifiers 0x100
+  CopyEventCGEvent the same event type 10 flags 0x100008 retain 3
+  copy has CGEvent: the same event
+right command
+  CreateEventWithCGEvent -> 0 event
+  event class 'keyb' kind 1 attributes 0x3 time 5.000
+    'kbdt' type 'magn' size 4 = 28 00 00 00
+    'kchr' type 'TEXT' size 1 = 00
+    'kcod' type 'magn' size 4 = 00 00 00 00
+    'kmod' type 'magn' size 4 = 00 01 00 00
+  record 1 what 3 message 0 when 300 modifiers 0x100
+  CopyEventCGEvent the same event type 10 flags 0x100010 retain 3
+  copy has CGEvent: the same event
+caps lock
+  CreateEventWithCGEvent -> 0 event
+  event class 'keyb' kind 1 attributes 0x3 time 5.000
+    'kbdt' type 'magn' size 4 = 28 00 00 00
+    'kchr' type 'TEXT' size 1 = 00
+    'kcod' type 'magn' size 4 = 00 00 00 00
+    'kmod' type 'magn' size 4 = 00 04 00 00
+  record 1 what 3 message 0 when 300 modifiers 0x400
+  CopyEventCGEvent the same event type 10 flags 0x10000 retain 3
+  copy has CGEvent: the same event
+fn
+  CreateEventWithCGEvent -> 0 event
+  event class 'keyb' kind 1 attributes 0x3 time 5.000
+    'kbdt' type 'magn' size 4 = 28 00 00 00
+    'kchr' type 'TEXT' size 1 = 00
+    'kcod' type 'magn' size 4 = 00 00 00 00
+    'kmod' type 'magn' size 4 = 00 00 02 00
+  record 1 what 3 message 0 when 300 modifiers 0
+  CopyEventCGEvent the same event type 10 flags 0x800000 retain 3
+  copy has CGEvent: the same event
+keypad
+  CreateEventWithCGEvent -> 0 event
+  event class 'keyb' kind 1 attributes 0x3 time 5.000
+    'kbdt' type 'magn' size 4 = 28 00 00 00
+    'kchr' type 'TEXT' size 1 = 00
+    'kcod' type 'magn' size 4 = 53 00 00 00
+    'kmod' type 'magn' size 4 = 00 00 01 00
+  record 1 what 3 message 0x5300 when 300 modifiers 0
+  CopyEventCGEvent the same event type 10 flags 0x200000 retain 3
+  copy has CGEvent: the same event
+help
+  CreateEventWithCGEvent -> 0 event
+  event class 'keyb' kind 1 attributes 0x3 time 5.000
+    'kbdt' type 'magn' size 4 = 28 00 00 00
+    'kchr' type 'TEXT' size 1 = 00
+    'kcod' type 'magn' size 4 = 72 00 00 00
+    'kmod' type 'magn' size 4 = 00 00 00 00
+  record 1 what 3 message 0x7200 when 300 modifiers 0
+  CopyEventCGEvent the same event type 10 flags 0x400000 retain 3
+  copy has CGEvent: the same event
+non coalesced
+  CreateEventWithCGEvent -> 0 event
+  event class 'keyb' kind 1 attributes 0x3 time 5.000
+    'kbdt' type 'magn' size 4 = 28 00 00 00
+    'kchr' type 'TEXT' size 1 = 00
+    'kcod' type 'magn' size 4 = 00 00 00 00
+    'kmod' type 'magn' size 4 = 00 00 00 00
+  record 1 what 3 message 0 when 300 modifiers 0
+  CopyEventCGEvent the same event type 10 flags 0x100 retain 3
+  copy has CGEvent: the same event
+return
+  CreateEventWithCGEvent -> 0 event
+  event class 'keyb' kind 1 attributes 0x3 time 5.000
+    'kbdt' type 'magn' size 4 = 28 00 00 00
+    'kchr' type 'TEXT' size 1 = 00
+    'kcod' type 'magn' size 4 = 24 00 00 00
+    'kmod' type 'magn' size 4 = 00 00 00 00
+  record 1 what 3 message 0x2400 when 300 modifiers 0
+  CopyEventCGEvent the same event type 10 flags 0 retain 3
+  copy has CGEvent: the same event
+left arrow
+  CreateEventWithCGEvent -> 0 event
+  event class 'keyb' kind 1 attributes 0x3 time 5.000
+    'kbdt' type 'magn' size 4 = 28 00 00 00
+    'kchr' type 'TEXT' size 1 = 00
+    'kcod' type 'magn' size 4 = 7b 00 00 00
+    'kmod' type 'magn' size 4 = 00 00 03 00
+  record 1 what 3 message 0x7b00 when 300 modifiers 0
+  CopyEventCGEvent the same event type 10 flags 0xa00000 retain 3
+  copy has CGEvent: the same event
+F5
+  CreateEventWithCGEvent -> 0 event
+  event class 'keyb' kind 1 attributes 0x3 time 5.000
+    'kbdt' type 'magn' size 4 = 28 00 00 00
+    'kchr' type 'TEXT' size 1 = 00
+    'kcod' type 'magn' size 4 = 60 00 00 00
+    'kmod' type 'magn' size 4 = 00 00 02 00
+  record 1 what 3 message 0x6000 when 300 modifiers 0
+  CopyEventCGEvent the same event type 10 flags 0x800000 retain 3
+  copy has CGEvent: the same event
+key repeat
+  CreateEventWithCGEvent -> 0 event
+  event class 'keyb' kind 2 attributes 0x3 time 5.000
+    'kbdt' type 'magn' size 4 = 28 00 00 00
+    'kchr' type 'TEXT' size 1 = 00
+    'kcod' type 'magn' size 4 = 00 00 00 00
+    'kmod' type 'magn' size 4 = 00 00 00 00
+  record 1 what 5 message 0 when 300 modifiers 0
+  CopyEventCGEvent the same event type 10 flags 0 retain 3
+  copy has CGEvent: the same event
+key with a string
+  CreateEventWithCGEvent -> 0 event
+  event class 'text' kind 7 attributes 0x3 time 5.000
+    'tsci' type 'cmpi' size 8 = 00 00 00 00 00 00 00 00
+    'tstx' type 'utxt' size 6 = 78 00 03 01 19 02
+  record 0 what 0 message 0 when 300 modifiers 0
+  CopyEventCGEvent the same event type 10 flags 0 retain 3
+  copy has CGEvent: the same event
+flags changed
+  CreateEventWithCGEvent -> 0 event
+  event class 'keyb' kind 4 attributes 0x7 time 5.000
+    'kchr' type 'TEXT' size 1 = 00
+    'kcod' type 'magn' size 4 = 38 00 00 00
+    'kmod' type 'magn' size 4 = 00 02 00 00
+  record 0 what 0 message 0x3800 when 300 modifiers 0x200
+  CopyEventCGEvent the same event type 12 flags 0x20000 retain 3
+  copy has CGEvent: the same event
+left down
+  CreateEventWithCGEvent -> 0 event
+  event class 'mous' kind 1 attributes 0x1 time 5.000
+    'ccnt' type 'magn' size 4 = 02 00 00 00
+    'cgwi' type 'magn' size 4 = 00 00 00 00
+    'chor' type 'magn' size 4 = 01 00 00 00
+    'kmod' type 'magn' size 4 = 00 01 00 00
+    'mbtn' type 'mbtn' size 2 = 01 00
+    'mloc' type 'hipt' size 16 = 00 00 00 00 00 20 5e 40 00 00 00 00 00 08 6e 40
+  record 1 what 1 message 0 when 300 where 120,240 modifiers 0x100
+  CopyEventCGEvent the same event type 1 flags 0x100000 retain 3
+  copy has CGEvent: the same event
+left up
+  CreateEventWithCGEvent -> 0 event
+  event class 'mous' kind 2 attributes 0x1 time 5.000
+    'ccnt' type 'magn' size 4 = 02 00 00 00
+    'cgwi' type 'magn' size 4 = 00 00 00 00
+    'chor' type 'magn' size 4 = 00 00 00 00
+    'kmod' type 'magn' size 4 = 00 01 00 00
+    'mbtn' type 'mbtn' size 2 = 01 00
+    'mloc' type 'hipt' size 16 = 00 00 00 00 00 20 5e 40 00 00 00 00 00 08 6e 40
+  record 1 what 2 message 0 when 300 where 120,240 modifiers 0x100
+  CopyEventCGEvent the same event type 2 flags 0x100000 retain 3
+  copy has CGEvent: the same event
+right down
+  CreateEventWithCGEvent -> 0 event
+  event class 'mous' kind 1 attributes 0x1 time 5.000
+    'ccnt' type 'magn' size 4 = 02 00 00 00
+    'cgwi' type 'magn' size 4 = 00 00 00 00
+    'chor' type 'magn' size 4 = 02 00 00 00
+    'kmod' type 'magn' size 4 = 00 01 00 00
+    'mbtn' type 'mbtn' size 2 = 02 00
+    'mloc' type 'hipt' size 16 = 00 00 00 00 00 20 5e 40 00 00 00 00 00 08 6e 40
+  record 1 what 1 message 0 when 300 where 120,240 modifiers 0x1100
+  CopyEventCGEvent the same event type 3 flags 0x100000 retain 3
+  copy has CGEvent: the same event
+other down
+  CreateEventWithCGEvent -> 0 event
+  event class 'mous' kind 1 attributes 0x1 time 5.000
+    'ccnt' type 'magn' size 4 = 02 00 00 00
+    'cgwi' type 'magn' size 4 = 00 00 00 00
+    'chor' type 'magn' size 4 = 06 00 00 00
+    'kmod' type 'magn' size 4 = 00 01 00 00
+    'mbtn' type 'mbtn' size 2 = 03 00
+    'mloc' type 'hipt' size 16 = 00 00 00 00 00 20 5e 40 00 00 00 00 00 08 6e 40
+  record 0 what 0 message 0 when 300 modifiers 0x100
+  CopyEventCGEvent the same event type 25 flags 0x100000 retain 3
+  copy has CGEvent: the same event
+moved
+  CreateEventWithCGEvent -> 0 event
+  event class 'mous' kind 5 attributes 0x1 time 5.000
+    'kmod' type 'magn' size 4 = 00 01 00 00
+    'mdta' type 'hipt' size 16 = 00 00 00 00 00 00 08 40 00 00 00 00 00 00 10 c0
+    'mloc' type 'hipt' size 16 = 00 00 00 00 00 20 5e 40 00 00 00 00 00 08 6e 40
+  record 1 what 15 message 0xfa000000 when 300 modifiers 0x180
+  CopyEventCGEvent the same event type 5 flags 0x100000 retain 3
+  copy has CGEvent: the same event
+left dragged
+  CreateEventWithCGEvent -> 0 event
+  event class 'mous' kind 6 attributes 0x1 time 5.000
+    'ccnt' type 'magn' size 4 = 02 00 00 00
+    'cgwi' type 'magn' size 4 = 00 00 00 00
+    'chor' type 'magn' size 4 = 06 00 00 00
+    'kmod' type 'magn' size 4 = 00 01 00 00
+    'mbtn' type 'mbtn' size 2 = 01 00
+    'mdta' type 'hipt' size 16 = 00 00 00 00 00 00 08 40 00 00 00 00 00 00 10 c0
+    'mloc' type 'hipt' size 16 = 00 00 00 00 00 20 5e 40 00 00 00 00 00 08 6e 40
+  record 1 what 15 message 0xfa000000 when 300 modifiers 0x100
+  CopyEventCGEvent the same event type 6 flags 0x100000 retain 3
+  copy has CGEvent: the same event
+scroll by pixels
+  CreateEventWithCGEvent -> 0 event
+  event class 'mous' kind 11 attributes 0x1 time 5.000
+    'diri' type 'bool' size 1 = 00
+    'evnt' type 'evrf' size 8 (pointer)
+    'kmod' type 'magn' size 4 = 00 00 00 00
+    'mloc' type 'hipt' size 16 = 00 00 00 00 00 00 5e 40 00 00 00 00 00 00 6e 40
+    'saxx' type 'long' size 4 = 05 00 00 00
+    'saxy' type 'long' size 4 = fd ff ff ff
+  record 0 what 0 message 0 when 300 modifiers 0
+  CopyEventCGEvent the same event type 22 flags 0 retain 3
+  copy has CGEvent: the same event
+scroll by lines
+  CreateEventWithCGEvent -> 0 event
+  event class 'mous' kind 10 attributes 0x1 time 5.000
+    'diri' type 'bool' size 1 = 00
+    'kmod' type 'magn' size 4 = 00 00 00 00
+    'mloc' type 'hipt' size 16 = 00 00 00 00 00 00 5e 40 00 00 00 00 00 00 6e 40
+    'mwax' type 'mwax' size 2 = 01 00
+    'mwdl' type 'long' size 4 = fd ff ff ff
+  record 0 what 0 message 0 when 300 modifiers 0
+  CopyEventCGEvent the same event type 22 flags 0 retain 3
+  copy has CGEvent: the same event
+null event
+  CreateEventWithCGEvent -> 0 event
+  event class 'cgs ' kind 0 attributes 0 time 5.000
+  record 0 what 0 message 0 when 300 modifiers 0
+  CopyEventCGEvent the same event type 0 flags 0 retain 3
+  copy has CGEvent: the same event
+  CreateEventWithCGEvent(NULL, NULL, 0, &e) -> -50
+  CopyEventCGEvent(NULL) NULL
+made key event
+  CopyEventCGEvent NULL
+  record 0 what 0 message 0 when 420 modifiers 0
+made mouse event
+  CopyEventCGEvent NULL
+  record 0 what 0 message 0 when 420 modifiers 0
+made command
+  CopyEventCGEvent NULL
+  record 0 what 0 message 0 when 420 modifiers 0
+made application event
+  CopyEventCGEvent NULL
+  record 1 what 15 message 0x1000001 when 420 modifiers 0
+made other class
+  CopyEventCGEvent NULL
+  record 0 what 0 message 0 when 420 modifiers 0
+menu keys, the menu given
+  o + cmd -> 1 menu 500 item 1
+  o + cmd caps -> 1 menu 500 item 1
+  s + cmd shift -> 1 menu 500 item 2
+  p + cmd opt -> 1 menu 500 item 3
+  k + ctl -> 1 menu 500 item 4
+  b + none -> 1 menu 500 item 5
+  return + cmd -> 1 menu 500 item 6
+  return + cmd caps -> 1 menu 500 item 6
+  j + cmd -> 1 menu 501 item 1
+  j + cmd caps -> 1 menu 501 item 1
+  [ + cmd shift -> 1 menu 500 item 9
+  e + cmd -> 1 menu 500 item 10
+  e + cmd caps -> 1 menu 500 item 10
+  1 + cmd -> 1 menu 500 item 11
+  1 + cmd caps -> 1 menu 500 item 11
+  = + cmd shift -> 1 menu 500 item 12
+  left + cmd -> 1 menu 500 item 13
+  left + cmd caps -> 1 menu 500 item 13
+  disabled options 0 -> 0 menu 0 item 0
+  submenu options 0 -> 1 menu 501 item 1
+  disabled options 1 -> 1 menu 500 item 7
+  submenu options 1 -> 1 menu 501 item 1
+  disabled options 2 -> 0 menu 0 item 0
+  submenu options 2 -> 1 menu 501 item 1
+  disabled options 3 -> 1 menu 500 item 7
+  submenu options 3 -> 1 menu 501 item 1
+  disabled options 4 -> 0 menu 0 item 0
+  submenu options 4 -> 0 menu 0 item 0
+  disabled options 5 -> 1 menu 500 item 7
+  submenu options 5 -> 0 menu 0 item 0
+  disabled options 6 -> 0 menu 0 item 0
+  submenu options 6 -> 0 menu 0 item 0
+  disabled options 7 -> 1 menu 500 item 7
+  submenu options 7 -> 0 menu 0 item 0
+  key up options 0 -> 0 menu 0 item 0
+  no such key options 0 -> 0 menu 0 item 0
+  no menu, not in the bar options 0 -> 0 menu 0 item 0
+  IsMenuKeyEvent(m, o, 0, NULL, NULL) -> 1
+  no menu, in the bar options 0 -> 1 menu 500 item 1
+  no menu, submenu of the bar options 0 -> 1 menu 501 item 1
+  _HIMenuIsCarbonMenuKeyEvent(o) -> 0
+  _HIMenuIsCarbonMenuKeyEvent(x) -> 0
+  o fn options 0 -> 1 menu 500 item 1
+  left fn pad options 0 -> 1 menu 500 item 13
+  keypad 1 options 0 -> 1 menu 500 item 11
+  j options 0 -> 1 menu 501 item 1
+  o options 0 -> 1 menu 500 item 1
+  return options 0 -> 1 menu 500 item 6
+  F5 options 0 -> 1 menu 500 item 10
+  F5 fn alone options 0 -> 0 menu 0 item 0
+  F5 fn alone, item without command options 0 -> 1 menu 500 item 10
+  typed string event options 0 -> 0 menu 0 item 0
+scroll sideways
+  CreateEventWithCGEvent -> 0 event
+  event class 'mous' kind 10 attributes 0x1 time 5.000
+    'diri' type 'bool' size 1 = 00
+    'kmod' type 'magn' size 4 = 00 00 00 00
+    'mloc' type 'hipt' size 16 = 00 00 00 00 00 00 5e 40 00 00 00 00 00 00 6e 40
+    'mwax' type 'mwax' size 2 = 00 00
+    'mwdl' type 'long' size 4 = 05 00 00 00
+  record 0 what 0 message 0 when 300 modifiers 0
+  CopyEventCGEvent the same event type 22 flags 0 retain 3
+  copy has CGEvent: the same event
+  record 1 what 15 message 0x1000000 when 420 modifiers 0
+  disabled menu options 0 -> 0 menu 0 item 0
+  disabled menu options 1 -> 1 menu 500 item 1
+  empty made event options 0 -> 0 menu 0 item 0
+  made event: code and modifiers options 0 -> 1 menu 500 item 1
+  made event: with its character options 0 -> 1 menu 500 item 1
+carbon menu key event
+  _HIMenuIsCarbonMenuKeyEvent(e) -> 0
+  _HIMenuIsCarbonMenuKeyEvent(o) -> 0
+  _HIMenuIsCarbonMenuKeyEvent(x) -> 0

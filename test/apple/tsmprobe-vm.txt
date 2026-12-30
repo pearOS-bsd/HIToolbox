@@ -1,0 +1,99 @@
+secure event input
+  IsSecureEventInputEnabled() -> 0
+  DisableSecureEventInput() -> -50
+  EnableSecureEventInput() -> 0
+  IsSecureEventInputEnabled() -> 1
+  other process: IsSecureEventInputEnabled -> 1
+  EnableSecureEventInput() -> 0
+  DisableSecureEventInput() -> 0
+  IsSecureEventInputEnabled() -> 1
+  DisableSecureEventInput() -> 0
+  IsSecureEventInputEnabled() -> 0
+  other process: IsSecureEventInputEnabled -> 0
+  DisableSecureEventInput() -> -50
+TSM documents
+  active at the start: none
+  IsSecureEventInputEnabled() -> 0
+  NewTSMDocument(1, types, &a, (SRefCon)1234) -> 0
+  A made
+  active after New: none
+  NewTSMDocument(1, types, &b, 0) -> 0
+  NewTSMDocument(0, types, &c, 0) -> -2518
+  NewTSMDocument(1, types, &c, 0) -> -2518
+  ActivateTSMDocument(a) -> 0
+  active after Activate A: A
+  ActivateTSMDocument(a) -> 0
+  ActivateTSMDocument(b) -> 0
+  active after Activate B: B
+  DeactivateTSMDocument(a) -> 0
+  active after Deactivate A: B
+  DeactivateTSMDocument(b) -> 0
+  active after Deactivate B: none
+  DeactivateTSMDocument(b) -> 0
+  FixTSMDocument(a) -> -2507
+  ActivateTSMDocument(a) -> 0
+  FixTSMDocument(a) -> 0
+properties
+  get 'refc' -> 0 size 8 d2 04 00 00 00 00 00 00
+  get 'uswm' -> -2528 size 999
+  get 'pear' -> -2528 size 999
+  TSMSetDocumentProperty(a, 'pear', sizeof v, &v) -> 0
+  get 'pear' -> 0 size 4 04 03 02 01
+  TSMSetDocumentProperty(a, 'pear', 2, &v) -> 0
+  get 'pear' -> 0 size 2 04 03
+  TSMSetDocumentProperty(a, 'pea2', 0, &v) -> 0
+  TSMSetDocumentProperty(a, 'pea3', 4, NULL) -> -50
+  get 'pear' -> -2528 size 999
+  TSMGetDocumentProperty(a, 'pear', 0, &size, NULL) -> 0
+  size 2
+  TSMGetDocumentProperty(a, 'pear', 1, &size, &small) -> 0
+  size 2 byte 04
+  TSMGetDocumentProperty(a, 'pear', 0, &size, &small) -> -50
+  TSMGetDocumentProperty(a, 'pear', 0, NULL, NULL) -> -50
+  TSMGetDocumentProperty(a, 'pear', 4, NULL, &v) -> 0
+  get 'udoc' -> 0 size 4 00 00 00 00
+  get 'tsvc' -> -2528 size 999
+  get 'dpub' -> 0 size 4 00 00 00 00
+  get 'udoc' -> -2528 size 999
+  get 'tsvc' -> 0 size 4 00 00 00 00
+  get 'dpub' -> -2528 size 999
+  TSMSetDocumentProperty(a, 'udoc', 4, &v) -> -50
+  TSMSetDocumentProperty(a, 'tsvc', 4, &v) -> -50
+  TSMSetDocumentProperty(a, 'tmTE', 4, &v) -> -50
+  TSMRemoveDocumentProperty(a, 'udoc') -> -50
+  TSMRemoveDocumentProperty(a, 'tsvc') -> -50
+  TSMRemoveDocumentProperty(a, 'tmTE') -> -50
+  TSMSetDocumentProperty(a, 'refc', 4, &v) -> 0
+  get 'refc' -> 0 size 4 04 03 02 01
+  NewTSMDocument(3, list, &e, 0) -> 0
+  get 'pear' -> 0 size 4 00 00 00 00
+  get 'tsvc' -> 0 size 4 00 00 00 00
+  DeleteTSMDocument(e) -> 0
+  TSMRemoveDocumentProperty(a, 'pear') -> 0
+  TSMRemoveDocumentProperty(a, 'pear') -> 0
+  get 'pear' -> -2528 size 999
+input window
+  UseInputWindow(a, true) -> 0
+  get 'uswm' -> 0 size 4 00 00 00 00
+  UseInputWindow(a, false) -> 0
+  get 'uswm' -> -2528 size 999
+  UseInputWindow(NULL, true) -> 0
+  UseInputWindow(NULL, false) -> 0
+delete
+  DeleteTSMDocument(a) -> 0
+  active after Delete of the active one: none
+  DeleteTSMDocument(a) -> -2505
+  ActivateTSMDocument(a) -> -2505
+  DeactivateTSMDocument(a) -> -2505
+  FixTSMDocument(a) -> -2505
+  TSMSetDocumentProperty(a, 'pear', 4, &v) -> 0
+  get 'pear' -> 0 size 4 04 03 02 01
+  TSMRemoveDocumentProperty(a, 'pear') -> 0
+  UseInputWindow(a, true) -> -2505
+  DeleteTSMDocument(b) -> 0
+  DeleteTSMDocument(NULL) -> -2505
+  ActivateTSMDocument(NULL) -> -2505
+  DeactivateTSMDocument(NULL) -> -2505
+  FixTSMDocument(NULL) -> -2505
+  TSMSetDocumentProperty(NULL, 'pear', 4, &v) -> 0
+  get 'pear' -> 0 size 4 04 03 02 01

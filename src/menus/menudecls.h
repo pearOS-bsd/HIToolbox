@@ -41,3 +41,4 @@ extern EventTargetRef GetMenuEventTarget(MenuRef);
 extern void InsertMenu(MenuRef, MenuID);
 extern void DeleteMenu(MenuID);
 extern MenuRef GetMenuHandle(MenuID);
+extern Boolean IsMenuKeyEvent(MenuRef, EventRef, UInt32, MenuRef *, MenuItemIndex *);

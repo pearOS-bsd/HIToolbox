@@ -2,7 +2,7 @@
 
 HIToolbox, HIServices, ApplicationServices: menus, events, Carbon pieces between AppKit and the window server.
 
-**Status: started** — the Text Input Sources with our own keyboard layouts ([docs/TIS.md](docs/TIS.md)), the core of the Carbon Event Manager and menus as data ([docs/EVENTS.md](docs/EVENTS.md)); far from a replacement of Apple's ([docs/SYMBOLS.md](docs/SYMBOLS.md)), so nothing loads it by default.  It is one piece of a cache of our own for pearOS (see `docs/development/CACHE-LIBRARIES.md` in https://github.com/pearOS-bsd/docs).
+**Status: started, work paused (2026-12-30)** — the Text Input Sources with our own keyboard layouts ([docs/TIS.md](docs/TIS.md)), the core of the Carbon Event Manager, CGEvent conversion, secure input, TSM documents, menus as data with their key equivalents ([docs/EVENTS.md](docs/EVENTS.md)); far from a replacement of Apple's ([docs/SYMBOLS.md](docs/SYMBOLS.md)), so nothing loads it by default.  It is one piece of a cache of our own for pearOS (see `docs/development/CACHE-LIBRARIES.md` in https://github.com/pearOS-bsd/docs).
 
 Source: our own.
 

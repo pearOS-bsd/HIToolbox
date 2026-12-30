@@ -17,6 +17,11 @@ clang -w -arch x86_64 "$D/test/evprobe.c" "$V/HIToolbox" -framework CoreFoundati
 install_name_tool -change /System/Library/Frameworks/Carbon.framework/Versions/A/Frameworks/HIToolbox.framework/Versions/A/HIToolbox "$V/HIToolbox" "$W/evprobe"
 clang -w -arch x86_64 "$D/test/menuprobe.c" "$V/HIToolbox" -framework CoreFoundation -o "$W/menuprobe"
 install_name_tool -change /System/Library/Frameworks/Carbon.framework/Versions/A/Frameworks/HIToolbox.framework/Versions/A/HIToolbox "$V/HIToolbox" "$W/menuprobe"
+# conversion and menu keys, then secure input and TSM documents
+for p in cvprobe tsmprobe; do
+	clang -w -arch x86_64 "$D/test/$p.c" "$V/HIToolbox" -framework CoreFoundation -framework ApplicationServices -o "$W/$p"
+	install_name_tool -change /System/Library/Frameworks/Carbon.framework/Versions/A/Frameworks/HIToolbox.framework/Versions/A/HIToolbox "$V/HIToolbox" "$W/$p"
+done
 clang -w "$D/keylayout/probe/kbprobe.c" -framework Carbon -framework CoreFoundation -o "$W/kbprobe"
 had=no
 if defaults export com.apple.HIToolbox "$W/before.plist"; then had=yes; fi
@@ -43,4 +48,8 @@ done
 diff "$D/test/apple/evprobe-vm.txt" "$W/ev.txt" && echo "Carbon events: same as Apple's ($(wc -l < "$W/ev.txt") lines)" || rc=1
 "$W/menuprobe" > "$W/menu.txt"
 diff "$D/test/apple/menuprobe-vm.txt" "$W/menu.txt" && echo "Menus: same as Apple's ($(wc -l < "$W/menu.txt") lines)" || rc=1
+"$W/cvprobe" > "$W/cv.txt"
+diff "$D/test/apple/cvprobe-vm.txt" "$W/cv.txt" && echo "CGEvent conversion and menu keys: same as Apple's ($(wc -l < "$W/cv.txt") lines)" || rc=1
+"$W/tsmprobe" > "$W/tsm.txt"
+diff "$D/test/apple/tsmprobe-vm.txt" "$W/tsm.txt" && echo "Secure input and TSM documents: same as Apple's ($(wc -l < "$W/tsm.txt") lines)" || rc=1
 exit $rc

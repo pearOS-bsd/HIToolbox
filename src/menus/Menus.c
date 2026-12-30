@@ -431,3 +431,123 @@ OSStatus SetRootMenu(MenuRef m)
 	root = m;
 	return noErr;
 }
+
+// ---- key equivalents ----
+// Read from the decompiled KeyEventMatchesMenuItemInternal and measured (test/cvprobe.c).  The character of a key is asked
+// of the current keyboard layout; Option never changes it, Shift does where the item does not ask for Shift itself ("{").
+enum { fnKey = 1 << 17 };
+
+struct key {
+	UInt16 code;
+	UInt32 modifiers;
+	UniChar typed;		// what the event itself carries, 0 when nothing
+	UInt32 keyboard;	// the keyboard type
+};
+
+static UniChar fold(UniChar c) { return c >= 'A' && c <= 'Z' ? c + 'a' - 'A' : c; }
+
+static UniChar translate(const struct key *k, UInt32 modifiers)
+{
+	TISInputSourceRef source = TISCopyCurrentKeyboardLayoutInputSource();
+	if (!source) return 0;
+	CFDataRef layout = TISGetInputSourceProperty(source, kTISPropertyUnicodeKeyLayoutData);
+	UInt32 dead = 0;
+	UniCharCount n = 0;
+	UniChar c[4] = { 0 };
+	if (layout)
+		UCKeyTranslate((const UCKeyboardLayout *)CFDataGetBytePtr(layout), k->code, kUCKeyActionDown, (modifiers >> 8) & 0xff,
+			k->keyboard, kUCKeyTranslateNoDeadKeysMask, &dead, 4, &n, c);
+	CFRelease(source);
+	return n == 1 ? fold(c[0]) : 0;
+}
+
+// 2: the item's own keys; 1: its character through Shift; 0: no
+static int matches(const struct item *it, const struct key *k)
+{
+	const Boolean virtualKey = (it->attributes & kMenuItemAttrUseVirtualKey) != 0;
+	if (!virtualKey && !it->character) return 0;
+	UInt32 want = 0;
+	if (it->modifiers & kMenuShiftModifier) want |= shiftKey;
+	if (it->modifiers & kMenuOptionModifier) want |= optionKey;
+	if (it->modifiers & kMenuControlModifier) want |= controlKey;
+	if (!(it->modifiers & kMenuNoCommandModifier)) want |= cmdKey;
+	const UInt32 has = k->modifiers & (cmdKey | shiftKey | optionKey | controlKey);
+	if ((has & ~shiftKey) != (want & ~shiftKey) || (want & shiftKey & ~has)) return 0;
+	if (virtualKey) return it->virtualKey == k->code && has == want ? 2 : 0;
+
+	const UniChar c = fold(it->character);
+	const UniChar plain = translate(k, 0), command = translate(k, cmdKey);
+	if (has == want)
+		return c == plain || c == command || (k->typed && c == fold(k->typed)) ? 2 : 0;
+	// Shift is down and the item does not ask for it: only for a character that needs Shift to be typed
+	if (c == plain || c == command) return 0;
+	return c == translate(k, shiftKey) || c == translate(k, cmdKey | shiftKey) || (k->typed && c == fold(k->typed)) ? 1 : 0;
+}
+
+struct search {
+	struct key key;
+	UInt32 options;
+	int want;
+	MenuRef menu;
+	MenuItemIndex item;
+};
+
+static Boolean search(MenuRef m, struct search *s, int depth)
+{
+	const Boolean disabled = (s->options & kMenuEventIncludeDisabledItems) != 0;
+	if (!m || depth > 16 || (m->disabled && !disabled)) return false;
+	for (ItemCount i = 0; i < m->count; i++) {
+		const struct item *it = m->items[i];
+		if ((it->attributes & kMenuItemAttrDisabled) && !disabled) continue;
+		if (matches(it, &s->key) == s->want) {
+			s->menu = m;
+			s->item = i + 1;
+			return true;
+		}
+		if (it->submenu && !(s->options & kMenuEventDontCheckSubmenus) && search(it->submenu, s, depth + 1)) return true;
+	}
+	return false;
+}
+
+static Boolean readKey(EventRef e, struct key *k)
+{
+	if (!e || GetEventClass(e) != kEventClassKeyboard || (GetEventKind(e) != kEventRawKeyDown && GetEventKind(e) != kEventRawKeyRepeat))
+		return false;
+	UInt32 code = 0, modifiers = 0;
+	if (GetEventParameter(e, kEventParamKeyCode, typeUInt32, NULL, sizeof code, NULL, &code)) return false;
+	GetEventParameter(e, kEventParamKeyModifiers, typeUInt32, NULL, sizeof modifiers, NULL, &modifiers);
+	k->code = (UInt16)code;
+	k->modifiers = modifiers;
+	k->typed = 0;
+	k->keyboard = 40;	// ANSI, for an event that does not say
+	GetEventParameter(e, kEventParamKeyboardType, typeUInt32, NULL, sizeof k->keyboard, NULL, &k->keyboard);
+	UniChar u[2];
+	ByteCount size = 0;
+	char c = 0;
+	if (!GetEventParameter(e, kEventParamKeyUnicodes, typeUnicodeText, NULL, sizeof u, &size, u) && size == sizeof(UniChar))
+		k->typed = u[0];
+	else if (!GetEventParameter(e, kEventParamKeyMacCharCodes, typeChar, NULL, 1, &size, &c) && size == 1 && c) {
+		CFStringRef s = CFStringCreateWithBytes(NULL, (const UInt8 *)&c, 1, kCFStringEncodingMacRoman, false);
+		if (s) k->typed = CFStringGetCharacterAtIndex(s, 0), CFRelease(s);
+	}
+	return true;
+}
+
+// the given menu and its submenus, or with NULL every menu of the menu list
+Boolean IsMenuKeyEvent(MenuRef m, EventRef e, UInt32 options, MenuRef *outMenu, MenuItemIndex *outItem)
+{
+	struct search s = { .options = options };
+	if (!readKey(e, &s.key)) return false;
+	const CFIndex n = m ? 1 : menuList ? CFArrayGetCount(menuList) : 0;
+	for (s.want = 2; s.want; s.want--)
+		for (CFIndex i = 0; i < n; i++)
+			if (search(m ? m : (MenuRef)CFArrayGetValueAtIndex(menuList, i), &s, 0)) {
+				if (outMenu) *outMenu = s.menu;
+				if (outItem) *outItem = s.item;
+				return true;
+			}
+	return false;
+}
+
+// whether a Carbon menu bar takes the key before Cocoa: there is none here (Apple's says no for every case probed)
+Boolean _HIMenuIsCarbonMenuKeyEvent(EventRef e) { (void)e; return false; }
